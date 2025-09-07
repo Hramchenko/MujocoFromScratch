@@ -350,7 +350,7 @@ class ReachGoalEnv(TouchCube3DOF):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.observation_space = spaces.Dict({
-            "observation":    super().observation_space,
+            "observation":    self.observation_space,
             "achieved_goal":  spaces.Box(-np.inf, np.inf, (3,), np.float32),
             "desired_goal":   spaces.Box(-np.inf, np.inf, (3,), np.float32),
         })
@@ -434,26 +434,34 @@ def demo_ppo(episodes=3, deterministic=True):
 
 def train_her(total_steps=300_000):
     from stable_baselines3 import SAC
-    from stable_baselines3.her import HER
+    from stable_baselines3 import HerReplayBuffer
 
     env = ReachGoalEnv(episode_len_sec=6.0, curriculum=True)
-    model = HER(
-        policy="MlpPolicy", env=env, model_class=SAC,
-        n_sampled_goal=4, goal_selection_strategy="future",
-        online_sampling=True, max_episode_length=env.max_steps,
-        policy_kwargs=dict(net_arch=[256, 256]),
-        buffer_size=200_000, batch_size=256,
-        gamma=0.98, learning_rate=3e-4, verbose=1,
+    model = SAC(
+        policy="MultiInputPolicy",      # Dict-obs для GoalEnv
+        env=env,
+        # ВКЛЮЧАЕМ HER:
+        replay_buffer_class=HerReplayBuffer,
+        replay_buffer_kwargs=dict(
+            n_sampled_goal=4,                   # сколько виртуальных целей на переход
+            goal_selection_strategy="future",   # или: "final"/"episode"
+            # copy_info_dict=True  # опционально, если нужно info в compute_reward
+        ),
+        buffer_size=300_000,
+        batch_size=256,
+        gamma=0.98,
+        learning_rate=3e-4,
+        verbose=1,
     )
     model.learn(total_timesteps=total_steps)
     model.save("her_sac_touch_cube.zip")
     print("[train HER+SAC] saved model")
 
 def demo_her(episodes=3, deterministic=True):
-    from stable_baselines3 import HER
+    from stable_baselines3 import SAC, HerReplayBuffer
 
-    model: HER = HER.load("her_sac_touch_cube.zip")
     env = ReachGoalEnv(episode_len_sec=6.0, curriculum=False)
+    model = SAC.load("her_sac_touch_cube.zip", env=env)
 
     with mujoco.viewer.launch_passive(env.model, env.data,
                                       show_left_ui=False, show_right_ui=False) as viewer:
@@ -504,7 +512,7 @@ def sanity_test():
 # ===================== CLI =====================
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--algo", choices=["ppo", "her"], default="ppo", help="Какой алгоритм использовать")
+    parser.add_argument("--algo", choices=["ppo", "her"], default="her", help="Какой алгоритм использовать")
     parser.add_argument("--train-steps", type=int, default=0, help="Сколько шагов обучения")
     parser.add_argument("--demo-episodes", type=int, default=0, help="Сколько эпизодов показать")
     parser.add_argument("--sanity", action="store_true", help="Запустить sanity-тест")
