@@ -394,51 +394,75 @@ def train_sac_her(args):
         print(f"[train] saved replay buffer: {rb_path}")
 
 
+# ДОБАВЬ куда-нибудь выше demo_sac_her:
+from stable_baselines3.common.vec_env import VecEnv, VecNormalize
+from stable_baselines3.common.monitor import Monitor
+
+def _first_inner_env(env):
+    """Возвращает (obj, is_vec), где obj — первая «внутренняя» среда (может быть Monitor)."""
+    if isinstance(env, VecNormalize):
+        return env.venv.envs[0], True
+    if isinstance(env, VecEnv):
+        return env.envs[0], True
+    return env, False
+
+def _unwrap_to_base(obj):
+    """Снимаем Monitor/прочие обёртки, пока не найдём .base (наш TouchCubeHER_Shaped)."""
+    cur = obj
+    # распаковываем .env, пока не встретим атрибут .base
+    # (Monitor, TimeLimit и т.п. имеют .env)
+    for _ in range(20):  # защита от бесконечного цикла
+        if hasattr(cur, "base"):
+            return cur.base
+        if hasattr(cur, "env"):
+            cur = cur.env
+            continue
+        break
+    raise AttributeError("Cannot find `.base` inside wrapped environment (unwrap failed)")
+
+
+# ЗАМЕНИ тело demo_sac_her на это:
 def demo_sac_her(args):
     import mujoco
     import mujoco.viewer
 
     env = make_env_demo(args)
-    model = SAC.load(args.model_path, env=env)  # для HER грузим с env
+    model = SAC.load(args.model_path, env=env)  # для HER загружаем с env (релэйблинг в буфере)
 
-    # Для viewer достаём базовую среду
-    if isinstance(env, VecNormalize):
-        shaped = env.venv.envs[0]
-        base = shaped.base
-        is_vec = True
-    elif isinstance(env, VecEnv):
-        shaped = env.envs[0]
-        base = shaped.base
-        is_vec = True
-    else:
-        base = env.base
-        is_vec = False
+    # правильное извлечение базовой среды для viewer
+    inner, is_vec = _first_inner_env(env)     # может вернуть Monitor
+    base = _unwrap_to_base(inner)             # снимаем Monitor и получаем TouchCube3DOF
 
     step_wall = args.slowdown * (base.dt * base.substeps)
 
-    with mujoco.viewer.launch_passive(base.model, base.data, show_left_ui=False, show_right_ui=False) as viewer:
+    with mujoco.viewer.launch_passive(base.model, base.data,
+                                      show_left_ui=False, show_right_ui=False) as viewer:
+        # reset: у VecEnv API reset() -> только obs, у одиночной Gymnasium -> (obs, info)
         if is_vec:
-            obs = env.reset()       # VecEnv API: только obs
+            obs = env.reset()                 # SB3 VecEnv API: только obs, info в reset_infos. :contentReference[oaicite:2]{index=2}
         else:
-            obs, _ = env.reset()    # Gymnasium API: (obs, info)
+            obs, _ = env.reset()
 
         for ep in range(args.demo_episodes):
             done = False
             while viewer.is_running() and not done:
                 t0 = time.perf_counter()
                 act, _ = model.predict(obs, deterministic=True)
+
                 if is_vec:
-                    obs, rewards, dones, infos = env.step(act)  # VecEnv API
+                    # SB3 VecEnv: step() -> (obs, rewards, dones, infos)
+                    obs, rewards, dones, infos = env.step(act)
                     done = bool(np.asarray(dones)[0])
                 else:
-                    obs, r, term, trunc, info = env.step(act)   # Gymnasium API
+                    # Gymnasium: step() -> (obs, reward, terminated, truncated, info)
+                    obs, r, term, trunc, info = env.step(act)
                     done = bool(term or trunc)
+
                 viewer.sync()
                 dtw = time.perf_counter() - t0
                 if step_wall > dtw:
                     time.sleep(step_wall - dtw)
         print("[demo] finished")
-
 
 # ======================== CLI ========================
 def build_argparser():
