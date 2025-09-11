@@ -10,6 +10,8 @@
 #
 # Требования: mujoco>=3, gymnasium, stable-baselines3>=2.0
 
+# python touch_the_cube/sac_her_runner_parallel_curriculum.py   --n-envs 8 --env-type subproc --normalize   --train-steps 600000   --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy -2.5
+
 import argparse
 import time
 from typing import Optional, List
@@ -428,6 +430,8 @@ def demo_sac_her(args):
 
     env = make_env_demo(args)
     model = SAC.load(args.model_path, env=env)  # для HER загружаем с env (релэйблинг в буфере)
+
+    env.env_method("set_curriculum_stage", 2)
 
     # правильное извлечение базовой среды для viewer
     inner, is_vec = _first_inner_env(env)     # может вернуть Monitor
