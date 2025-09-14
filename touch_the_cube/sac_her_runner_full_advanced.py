@@ -413,6 +413,18 @@ def _step_robust(env, act) -> Tuple[Any, bool]:
         obs, r, term, trunc, info = env.step(act)
         return obs, bool(term or trunc)
 
+# --- общий хелпер для клонирования нормализации (train -> eval/demo) ---
+def clone_vecnorm_stats(train_env, eval_venv):
+    from stable_baselines3.common.vec_env import VecNormalize
+    import tempfile
+    if not isinstance(train_env, VecNormalize):
+        return eval_venv
+    with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
+        train_env.save(tmp.name)
+        eval_venv = VecNormalize.load(tmp.name, eval_venv)
+    eval_venv.training = False
+    eval_venv.norm_reward = False
+    return eval_venv
 
 # ======================== HER-обёртка (relative-goal + shaping) ========================
 class TouchCubeHER_Shaped(gym.Env):
@@ -529,11 +541,6 @@ class TouchCubeHER_Shaped(gym.Env):
         top  = max(0.0, (self._cube()[2] + self.top_margin) - self._eef()[2])
         elbow= max(0.0, self.elbow_margin - self._elbow_z())
         return -(self.w_dist*dist + self.w_top*top + self.w_elbow*elbow)
-
-    # def _pack(self, obs_vec):
-    #     ag = self._errvec()
-    #     dg = np.zeros(3, dtype=np.float32)
-    #     return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
 
     def _pack(self, obs_vec):
         ag = self._eef().astype(np.float32)   # achieved = абсолютная позиция эффектора
@@ -774,20 +781,46 @@ def make_vec_env_train(args):
     venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
     return venv
 
+import os
 
-def make_env_demo(args):
+def _find_vecnormalize(e):
+    cur = e
+    for _ in range(8):
+        if isinstance(cur, VecNormalize):
+            return cur
+        if hasattr(cur, "venv"):
+            cur = cur.venv
+        else:
+            break
+    return None
+
+def make_env_demo(args, clone_from=None):
     env = _make_single_env(args, seed_offset=0, train_mode=False)()
-    # Для демо/оценки — поддержим VecNormalize + VecMonitor
     if args.normalize:
         venv = DummyVecEnv([lambda: env])
-        venv = VecNormalize.load(args.vecnorm_path, venv)
-        venv.training = False
-        venv.norm_reward = False
+        if clone_from is not None:
+            venv = clone_vecnorm_stats(clone_from, venv)
+        elif os.path.exists(args.vecnorm_path):
+            venv = VecNormalize.load(args.vecnorm_path, venv)
+            venv.training = False
+            venv.norm_reward = False
+            # Подстраховка от KeyError: нормализуем только те ключи, для которых есть статы
+            if isinstance(venv.obs_rms, dict):
+                # Предпочтительно только "observation"
+                venv.norm_obs_keys = ["observation"] if "observation" in venv.obs_rms else list(venv.obs_rms.keys())
+        else:
+            venv = VecNormalize(
+                venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
+                norm_obs_keys=["observation"]
+            )
+            venv.training = False
+            venv.norm_reward = False
         venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
         return venv
     else:
-        # одиночная env уже в Monitor
         return env
+
+
 
 
 # ======================== Вспомогательное: длина эпизода ========================
@@ -833,24 +866,14 @@ class PeriodicViewerCallback(BaseCallback):
         self._next_tick = self.pv_every
         self.log_name = log_name
 
-    def _clone_vecnorm_stats(self, train_env, eval_venv):
-        """Клон статистик VecNormalize без записи модели на диск (через временный файл)."""
-        if not isinstance(train_env, VecNormalize):
-            return eval_venv
-        with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
-            train_env.save(tmp.name)
-            eval_venv = VecNormalize.load(tmp.name, eval_venv)
-        eval_venv.training = False
-        eval_venv.norm_reward = False
-        return eval_venv
-
     def _run_viewer_once(self):
         # 1) одиночная демо-среда (с Monitor внутри)
         base_single = self.make_single_env_fn(train_mode=False)()
         # 2) при необходимости подключаем VecNormalize со статами тренировки
         if self.normalize and isinstance(self.training_env, VecNormalize):
             demo_env = DummyVecEnv([lambda: base_single])
-            demo_env = self._clone_vecnorm_stats(self.training_env, demo_env)
+            #demo_env = self._clone_vecnorm_stats(self.training_env, demo_env)
+            demo_env = clone_vecnorm_stats(self.training_env, demo_env)
             demo_env = VecMonitor(demo_env, info_keywords=("is_success", "distance"))
             env_for_policy = demo_env
             inner, _ = _first_inner_env(demo_env)
@@ -962,7 +985,10 @@ def train_sac_her(args):
         callback_list.append(pv_cb)
 
     # Оценка/валидация: отдельная env с теми же VecNormalize статами; логирует eval/success_rate.
-    eval_env = make_env_demo(args)
+    #eval_env = make_env_demo(args)
+
+    vecnorm_ref = _find_vecnormalize(env)
+    eval_env = make_env_demo(args, clone_from=vecnorm_ref)
     eval_cb = EvalCallback(
         eval_env=eval_env,
         n_eval_episodes=10,
