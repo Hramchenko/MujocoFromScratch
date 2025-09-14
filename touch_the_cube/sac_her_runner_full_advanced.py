@@ -530,9 +530,14 @@ class TouchCubeHER_Shaped(gym.Env):
         elbow= max(0.0, self.elbow_margin - self._elbow_z())
         return -(self.w_dist*dist + self.w_top*top + self.w_elbow*elbow)
 
+    # def _pack(self, obs_vec):
+    #     ag = self._errvec()
+    #     dg = np.zeros(3, dtype=np.float32)
+    #     return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
+
     def _pack(self, obs_vec):
-        ag = self._errvec()
-        dg = np.zeros(3, dtype=np.float32)
+        ag = self._eef().astype(np.float32)   # achieved = абсолютная позиция эффектора
+        dg = self._cube().astype(np.float32)  # desired  = абсолютная позиция куба
         return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
 
     # --- Gym API ---
@@ -563,8 +568,12 @@ class TouchCubeHER_Shaped(gym.Env):
         if term_success:
             self._ever_success = True  # зафиксировать факт успеха в эпизоде
 
-        # sparse reward для GoalEnv-стиля: 0 (успех) / -1 (иначе)
-        r_sparse = float(self.compute_reward(self._errvec(), np.zeros(3, np.float32), info))
+        # # sparse reward для GoalEnv-стиля: 0 (успех) / -1 (иначе)
+        # r_sparse = float(self.compute_reward(self._errvec(), np.zeros(3, np.float32), info))
+
+        # sparse reward: 0 (успех) / -1 иначе, теперь в абсолютных координатах
+        r_sparse = float(self.compute_reward(self._eef(), self._cube(), info))
+
         shaped   = self.gamma * phi_next - phi_prev
         act_pen  = self.act_l2 * float(np.square(a).sum())
         rate_pen = self.act_rate_l2 * float(np.square(a - self._a_prev).sum())
@@ -760,7 +769,7 @@ def make_vec_env_train(args):
     thunks = [_make_single_env(args, i, train_mode=True) for i in range(args.n_envs)]
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
     if args.normalize:
-        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0)
+        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
     # ВАЖНО: VecMonitor для векторной среды (иначе success_rate будет 0)
     venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
     return venv
