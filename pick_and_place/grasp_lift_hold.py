@@ -111,7 +111,7 @@ MJCF = f"""
             <geom name="fing_l_leg" type="box" size="0.010 0.016 0.012" pos="0.030 0 0" material="mat_fing"
                   margin="0.0015" friction="1.2 0.005 0.0001" condim="3" contype="1" conaffinity="1"/>
             <geom name="fing_l_tip" type="box" size="0.035 0.008 0.010" pos="0.090 0.018 0" material="mat_fing"
-                  margin="0.0015" friction="1.4 0.005 0.0002" condim="3" conaffinity="1"/>
+                  margin="0.0015" friction="1.6 0.01 0.002" solref="0.01 1" solimp="0.9 0.95 0.001 0.5 2" condim="3" conaffinity="1"/>
             <site name="fing_l_tip_site" pos="0.115 0.018 0" size="0.006" rgba="1 0.2 0.2 0.9"/>
           </body>
 
@@ -122,7 +122,7 @@ MJCF = f"""
             <geom name="fing_r_leg" type="box" size="0.010 0.016 0.012" pos="0.030 0 0" material="mat_fing"
                   margin="0.0015" friction="1.2 0.005 0.0001" condim="3" contype="1" conaffinity="1"/>
             <geom name="fing_r_tip" type="box" size="0.035 0.008 0.010" pos="0.090 -0.018 0" material="mat_fing"
-                  margin="0.0015" friction="1.4 0.005 0.0002" condim="3" conaffinity="1"/>
+                  margin="0.0015" friction="1.6 0.01 0.002" solref="0.01 1" solimp="0.9 0.95 0.001 0.5 2" condim="3" conaffinity="1"/>
             <site name="fing_r_tip_site" pos="0.115 -0.018 0" size="0.006" rgba="1 0.2 0.2 0.9"/>
           </body>
         </body>
@@ -133,7 +133,7 @@ MJCF = f"""
     <body name="cube" pos="0.4 0 0.05">
       <freejoint name="cube_free"/>
       <geom name="cube_geom" type="box" size="0.03 0.03 0.03" material="mat_cube" mass="0.1"
-            friction="1 0.005 0.0001" condim="3"/>
+             friction="1.2 0.01 0.002" solref="0.01 1" solimp="0.9 0.95 0.001 0.5 2" condim="3"/>
     </body>
   </worldbody>
 
@@ -619,7 +619,7 @@ class TouchCubeHER_Shaped(gym.Env):
         # базовый "time cost" в шаг:
         time_penalty_scale: float = 1.0,
         lift_delta: float = 0.06, hold_steps: int = 15, xy_tol: float = 0.07, require_pinch: bool = True,
-
+        w_lift: float = 1.0, w_pinch: float = 0.3,
     ):
         super().__init__()
         self.base = base_env
@@ -678,6 +678,9 @@ class TouchCubeHER_Shaped(gym.Env):
         # счетчик удержания
         self._hold_streak = 0
 
+        self.w_lift = float(w_lift)
+        self.w_pinch = float(w_pinch)        
+
     def _geo_success(self, cube: np.ndarray, goal: np.ndarray) -> bool:
         xy_ok = np.linalg.norm(cube[:2] - goal[:2]) < self.xy_tol
         z_ok  = cube[2] >= goal[2]
@@ -725,12 +728,21 @@ class TouchCubeHER_Shaped(gym.Env):
             beta = float(self.action_smooth)
             a = (1.0 - beta) * self._a_prev + beta * a
 
-        phi_prev = self._phi()
-        obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
-        phi_next = self._phi()
         cube = self._cube(); goal = self._lift_goal
         pinch = self.base._pinch_both_fingers_on_cube() if self.require_pinch else True
         geo_ok = self._geo_success(cube, goal)
+
+        phi_prev = self._phi()                                 # потенциал ДО шага
+        obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
+
+        phi_base  = self._phi()                                # <-- добавь эту строку
+        phi_lift  = - self.w_lift  * max(0.0, (self._lift_goal[2] - self._cube()[2]))
+        phi_pinch =   self.w_pinch if pinch else 0.0
+
+        phi_next  = phi_base + phi_lift + phi_pinch            # было: phi_next = phi_base + ...
+        shaped    = self.gamma * phi_next - phi_prev           # PBRS: γΦ(s') − Φ(s)
+
+
         # держим, если одновременно поднят и зажат
         if geo_ok and pinch:
             self._hold_streak += 1
@@ -780,11 +792,14 @@ class TouchCubeHER_Shaped(gym.Env):
         """Мягко меняем «сложность» (вызывается через env_method)."""
         s = int(stage)
         if stage <= 0:
-            self.lift_delta, self.hold_steps, self.xy_tol = 0.03, 8, 0.09
+            self.lift_delta, self.hold_steps, self.xy_tol = 0.03,  8, 0.09
+            self.w_lift, self.w_pinch = 0.6, 0.2
         elif stage == 1:
             self.lift_delta, self.hold_steps, self.xy_tol = 0.05, 12, 0.08
+            self.w_lift, self.w_pinch = 0.8, 0.25
         else:
             self.lift_delta, self.hold_steps, self.xy_tol = 0.06, 15, 0.07
+            self.w_lift, self.w_pinch = 1.0, 0.3
 
 
 # ======================== Curriculum Callback ========================
@@ -911,6 +926,8 @@ def _make_single_env(args, seed_offset: int, train_mode: bool):
             lambda_limit=args.lambda_limit,
             limit_width=args.limit_width,
             time_penalty_scale=args.time_penalty_scale,
+
+            w_lift=args.w_lift, w_pinch=args.w_pinch,
 
         )
         env.set_curriculum_stage(0)
@@ -1296,6 +1313,9 @@ def build_argparser():
     p.add_argument("--hold-steps", type=int, default=15)
     p.add_argument("--xy-tol", type=float, default=0.07)
     p.add_argument("--no-pinch", action="store_true")
+
+    p.add_argument("--w-lift", type=float, default=1.0)
+    p.add_argument("--w-pinch", type=float, default=0.3)    
     return p
 
 
