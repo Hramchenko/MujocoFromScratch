@@ -13,7 +13,7 @@
 # python touch_the_cube/sac_her_runner_full.py   --n-envs 8 --env-type subproc --normalize   --train-steps 600000   --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy -2.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3  --pv-stage 1
 
 """
-python touch_the_cube/sac_her_runner_full_advanced.py \
+python pick_and_place/sac_her_runner_full_advanced_wgripper.py.py \
   --n-envs 8 --env-type subproc --normalize \
   --train-steps 600000 --curr-boundaries 150000,350000 \
   --ignore-base-termination \
@@ -98,7 +98,7 @@ MJCF = f"""
           <geom name="eef_ball" type="sphere" size="0.022" material="mat_eef" contype="1" conaffinity="1"/>
           <geom name="palm"     type="box"    size="0.040 0.015 0.012" pos="0.055 0 -0.010" material="mat_fing"
                  contype="1" conaffinity="1"/>
-          <site name="eef_site" pos="0 0 0" size="0.006" rgba="1 1 1 0.12"/>
+          <site name="eef_site" pos="0.090 0 0" size="0.006" rgba="1 1 1 0.12"/>
 
           <!-- Левая створка "U": шарнир вокруг +Z -->
           <body name="finger_left" pos="0.050  0.040 0">
@@ -509,10 +509,10 @@ class TouchCube3DOF(gym.Env):
             obs = np.concatenate([q, v, eef, cube, diff]).astype(np.float32)
         return obs
 
-    # --- хелперы позиции (в глобальных координатах) ---
-    def _eef_pos(self) -> np.ndarray:
-        mujoco.mj_forward(self.model, self.data)
-        return self.data.site_xpos[self.eef_site].copy()
+    # # --- хелперы позиции (в глобальных координатах) ---
+    # def _eef_pos(self) -> np.ndarray:
+    #     mujoco.mj_forward(self.model, self.data)
+    #     return self.data.site_xpos[self.eef_site].copy()
 
     def _cube_pos(self) -> np.ndarray:
         return self.data.xpos[self.cube_body].copy()
