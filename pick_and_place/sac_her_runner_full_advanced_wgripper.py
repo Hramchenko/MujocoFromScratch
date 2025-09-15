@@ -19,7 +19,7 @@ python touch_the_cube/sac_her_runner_full_advanced.py \
   --ignore-base-termination \
   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 \
   --action-smooth 0.85 --action-scale-mul 0.95 \
-  --ent-coef auto_0.05 --target-entropy -2.5 \
+  --ent-coef auto_0.05 --target-entropy -3.5 \
   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1
 
 Если захочется усилить запрет на «толкание» куба и неловкие позы — просто прибавьте веса, например:
@@ -154,6 +154,8 @@ MJCF = f"""
     <position name="a_yaw"   joint="j_yaw"   kp="220"/>
     <position name="a_pitch" joint="j_pitch" kp="220"/>
     <position name="a_elbow" joint="j_elbow" kp="220"/>
+    <!-- Привод схвата: одна створка, вторая зеркалится через <equality/joint> -->
+    <position name="a_grip"  joint="j_finger_l" kp="120" ctrllimited="true" ctrlrange="-0.45 0.45"/>
   </actuator>
 </mujoco>
 """
@@ -203,19 +205,50 @@ class TouchCube3DOF(gym.Env):
         self.floor_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,  "floor")
         self.cube_gid  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,  "cube_geom")
         self.eef_gid   = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,  "eef_geom")
+        # позиция эффектора читаем через site (глобальные координаты будут в data.site_xpos)
+        self.eef_site  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "eef_site")
+
         # геомы руки (КРОМЕ энд-эффектора) — теперь только link1 и link2
         self.arm_non_eef_gids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n)
                                  for n in ["link1", "link2"]]
+        
+
+        # --- Gripper (optional, если есть j_finger_l) ---
+        self.has_gripper = (mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "j_finger_l") != -1)
+        if self.has_gripper:
+            self.j_finger_l = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "j_finger_l")
+            self.j_finger_r = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "j_finger_r")
+            self.a_grip     = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "a_grip")
+            # адреса qpos пальцев
+            self.j_finger_l_qadr = int(self.model.jnt_qposadr[self.j_finger_l])
+            self.j_finger_r_qadr = int(self.model.jnt_qposadr[self.j_finger_r])
+            # диапазон схвата — по диапазону сустава
+            self.grip_range = self.model.jnt_range[self.j_finger_l].copy()
+            # геомы энд-эффектора (ладонь+пальцы+шарик если есть)
+            eef_geom_names = ["eef_geom", "eef_ball", "palm", "fing_l_leg", "fing_l_tip", "fing_r_leg", "fing_r_tip"]
+            self.eef_gids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in eef_geom_names]
+            self.eef_gids = [gid for gid in self.eef_gids if gid != -1]
+            # группы геомов пальцев — для pinch-детекции
+            self.fing_l_gids = [g for g in (mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "fing_l_leg"),
+                                            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "fing_l_tip")) if g != -1]
+            self.fing_r_gids = [g for g in (mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "fing_r_leg"),
+                                            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "fing_r_tip")) if g != -1]
+        else:
+            # на всякий случай, если остался шарик eef_geom
+            self.eef_gids = [self.eef_gid] if self.eef_gid != -1 else []
+
 
         # действие = приращение к текущей целевой позе (рад)
-        self.action_scale = np.array([0.15, 0.15, 0.15], dtype=np.float64)
+        self.action_scale = np.array([0.15, 0.15, 0.15, 0.30], dtype=np.float64)
         self.joint_names  = ["j_yaw", "j_pitch", "j_elbow"]
         self.jnt_ids      = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in self.joint_names]
         self.jnt_ranges   = np.vstack([self.model.jnt_range[jid] for jid in self.jnt_ids])
         assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"
 
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(3,), dtype=np.float32)
-        high              = np.inf * np.ones(15, dtype=np.float32)  # q(3), v(3), eef(3), cube(3), diff(3)
+        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
+        obs_dim = 15 + (3 if self.has_gripper else 0)
+        high    = np.inf * np.ones(obs_dim, dtype=np.float32)  # + [ql, qr, width] если есть схват
+
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
 
         # длительность эпизода
@@ -257,7 +290,12 @@ class TouchCube3DOF(gym.Env):
                             self._rng.uniform(-0.3, 0.3),
                             self._rng.uniform(-0.2, 0.2)], dtype=np.float64)
         self.data.qpos[0:3] = start_q
-        self.data.ctrl[:]   = start_q
+        if self.has_gripper and self.data.ctrl.shape[0] >= 4:
+            self.data.ctrl[:3] = start_q
+            # полураскрытое стартовое положение схвата
+            self.data.ctrl[3]  = float(np.clip(0.2, float(self.grip_range[0]), float(self.grip_range[1])))
+        else:
+            self.data.ctrl[:]  = start_q
 
         # куррикулум спауна цели
         if not self.curriculum:
@@ -297,10 +335,14 @@ class TouchCube3DOF(gym.Env):
         # целевая поза = текущая ctrl + приращение (клип по диапазонам)
         target = self.data.ctrl.copy()
         target[:3] = np.clip(
-            target[:3] + self.action_scale * action,
+            target[:3] + self.action_scale[:3] * action[:3],
             self.jnt_ranges[:, 0],
             self.jnt_ranges[:, 1]
         )
+        if self.has_gripper:
+            target[3] = np.clip(
+                target[3] + self.action_scale[3] * action[3], float(self.grip_range[0]), float(self.grip_range[1]))
+
         self.data.ctrl[:] = target
 
         prev_dist = self._distance()
@@ -322,7 +364,11 @@ class TouchCube3DOF(gym.Env):
 
         # мягкие штрафы
         effort      = 0.001 * float(np.square(action).sum())
-        limit_pen   = 0.001 * float(np.sum(self._hinge_penalty(target, self.jnt_ranges, width=0.15)))
+        # штраф за приближение к пределам ТОЛЬКО для суставов руки (3 DoF)
+        target_arm  = target[:3]
+        limit_pen   = 0.001 * float(
+            np.sum(self._hinge_penalty(target_arm, self.jnt_ranges, width=0.15))
+        )
         posture_pen = self._posture_penalty(self.data.qpos[:3])
         time_pen    = self.time_penalty
 
@@ -363,12 +409,21 @@ class TouchCube3DOF(gym.Env):
 
     # ---- utils ----
     def _hinge_penalty(self, q: np.ndarray, bounds: np.ndarray, width=0.15):
-        lo, hi = bounds[:, 0], bounds[:, 1]
-        pen = np.zeros_like(q)
+        """
+        Мягкий штраф за приближение к пределам диапазона. Устойчив к разной
+        длине q и bounds: считает по общему минимуму размерностей.
+        """
+        q = np.asarray(q)
+        lo_full, hi_full = bounds[:, 0], bounds[:, 1]
+        n = min(q.shape[0], lo_full.shape[0])
+        q  = q[:n]
+        lo = lo_full[:n]
+        hi = hi_full[:n]
+        pen = np.zeros(n, dtype=float)
         d_lo = lo + width - q
-        pen += np.where(d_lo > 0, d_lo**2, 0)
+        pen += np.where(d_lo > 0, d_lo**2, 0.0)
         d_hi = q - (hi - width)
-        pen += np.where(d_hi > 0, d_hi**2, 0)
+        pen += np.where(d_hi > 0, d_hi**2, 0.0)
         return pen
 
     def _posture_penalty(self, q):
@@ -387,8 +442,8 @@ class TouchCube3DOF(gym.Env):
         for i in range(self.data.ncon):
             con = self.data.contact[i]
             g1, g2 = con.geom1, con.geom2
-            if (g1 == self.floor_gid and (g2 in self.arm_non_eef_gids or g2 == self.eef_gid)) or \
-               (g2 == self.floor_gid and (g1 in self.arm_non_eef_gids or g1 == self.eef_gid)):
+            if (g1 == self.floor_gid and (g2 in self.arm_non_eef_gids or g2 in self.eef_gids)) or \
+               (g2 == self.floor_gid and (g1 in self.arm_non_eef_gids or g1 in self.eef_gids)):
                 return True
         return False
 
@@ -409,6 +464,24 @@ class TouchCube3DOF(gym.Env):
             push_pen = self.push_pen_contact + self.push_pen_disp * disp + self.push_pen_vel * speed
         return bad_touch, push_pen, disp, speed
 
+
+    def _pinch_both_fingers_on_cube(self) -> bool:
+        """True, если обе створки одновременно касаются куба."""
+        if not self.has_gripper:
+            return False
+        left = right = False
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = con.geom1, con.geom2
+            if self.cube_gid in (g1, g2):
+                if (g1 in self.fing_l_gids) or (g2 in self.fing_l_gids):
+                    left = True
+                if (g1 in self.fing_r_gids) or (g2 in self.fing_r_gids):
+                    right = True
+            if left and right:
+                return True
+        return False
+
     def _eef_pos(self) -> np.ndarray:
         mujoco.mj_forward(self.model, self.data)
         return self.data.site_xpos[self.eef_site].copy()
@@ -420,13 +493,33 @@ class TouchCube3DOF(gym.Env):
         return float(np.linalg.norm(self._eef_pos() - self._cube_pos()))
 
     def _get_obs(self) -> np.ndarray:
-        q = self.data.qpos[:3].copy()   # [yaw, base pitch, elbow]
+        # базовые состояния
+        q = self.data.qpos[:3].copy()   # [yaw, pitch, elbow]
         v = self.data.qvel[:3].copy()
         eef  = self._eef_pos()
         cube = self._cube_pos()
         diff = cube - eef
-        obs  = np.concatenate([q, v, eef, cube, diff]).astype(np.float32)
+        # добавляем состояния схвата, если он есть: левый/правый угол и ширину схвата
+        if self.has_gripper:
+            ql = float(self.data.qpos[self.j_finger_l_qadr])
+            qr = float(self.data.qpos[self.j_finger_r_qadr])
+            grip_width = ql - qr
+            obs = np.concatenate([q, v, eef, cube, diff, [ql, qr, grip_width]]).astype(np.float32)
+        else:
+            obs = np.concatenate([q, v, eef, cube, diff]).astype(np.float32)
         return obs
+
+    # --- хелперы позиции (в глобальных координатах) ---
+    def _eef_pos(self) -> np.ndarray:
+        mujoco.mj_forward(self.model, self.data)
+        return self.data.site_xpos[self.eef_site].copy()
+
+    def _cube_pos(self) -> np.ndarray:
+        return self.data.xpos[self.cube_body].copy()
+
+    def _distance(self) -> float:
+        return float(np.linalg.norm(self._eef_pos() - self._cube_pos()))
+
 
 
 # ======================== Утилиты для единообразного reset/step ========================
@@ -1135,7 +1228,7 @@ def build_argparser():
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--ent-coef", default="auto_0.05")
-    p.add_argument("--target-entropy", type=float, default=-2.5)
+    p.add_argument("--target-entropy", type=float, default=-3.5)
     p.add_argument("--learning-starts", type=int, default=0,
                    help="если 0 — автоматически max_ep_len+1; иначе использовать заданное значение")
 
