@@ -28,7 +28,7 @@ python pick_and_place/sac_her_runner_full_advanced_wgripper.py.py \
 Примечание: оставляйте --ignore-base-termination включённым — мы теперь штрафуем касание пола в HER-обёртке и не хотим преждевременно обрывать эпизоды базовой средой (HER любит длинные траектории с подменой целей).
 
 
-python pick_and_place/grasp_lift_hold.py   --n-envs 8 --env-type subproc --normalize   --train-steps 600000 --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy -3.5   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --lambda-posture 0 --lambda-energy 1e-2
+python pick_and_place/grasp_lift_hold.py   --n-envs 8 --env-type subproc --normalize   --train-steps 600000 --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy auto   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --lambda-posture 0 --lambda-energy 1e-2
 
 """
 
@@ -1240,7 +1240,7 @@ def build_argparser():
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--ent-coef", default="auto_0.05")
-    p.add_argument("--target-entropy", type=float, default=-3.5)
+    p.add_argument("--target-entropy", type=str, default="-3.5")
     p.add_argument("--learning-starts", type=int, default=0,
                    help="если 0 — автоматически max_ep_len+1; иначе использовать заданное значение")
 
