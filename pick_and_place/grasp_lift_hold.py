@@ -492,12 +492,6 @@ class TouchCube3DOF(gym.Env):
         mujoco.mj_forward(self.model, self.data)
         return self.data.site_xpos[self.eef_site].copy()
 
-    def _cube_pos(self) -> np.ndarray:
-        return self.data.xpos[self.cube_body].copy()
-
-    def _distance(self) -> float:
-        return float(np.linalg.norm(self._eef_pos() - self._cube_pos()))
-
     def _get_obs(self) -> np.ndarray:
         # базовые состояния
         q = self.data.qpos[:3].copy()   # [yaw, pitch, elbow]
@@ -728,32 +722,35 @@ class TouchCubeHER_Shaped(gym.Env):
             beta = float(self.action_smooth)
             a = (1.0 - beta) * self._a_prev + beta * a
 
-        cube = self._cube(); goal = self._lift_goal
+        # потенциал ДО шага
+        phi_prev = self._phi()
+
+        # САМ ШАГ ФИЗИКИ
+        obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
+
+        # ---- ВСЁ ДАЛЬШЕЕ — ПОСТФАКТУМ, ПОСЛЕ ШАГА ----
+        cube = self._cube()
+        goal = self._lift_goal
         pinch = self.base._pinch_both_fingers_on_cube() if self.require_pinch else True
         geo_ok = self._geo_success(cube, goal)
 
-        phi_prev = self._phi()                                 # потенциал ДО шага
-        obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
-
-        phi_base  = self._phi()                                # <-- добавь эту строку
-        phi_lift  = - self.w_lift  * max(0.0, (self._lift_goal[2] - self._cube()[2]))
+        # потенциал ПОСЛЕ шага + добавки lift/pinch
+        phi_base  = self._phi()
+        phi_lift  = - self.w_lift  * max(0.0, (goal[2] - cube[2]))
         phi_pinch =   self.w_pinch if pinch else 0.0
+        phi_next  = phi_base + phi_lift + phi_pinch
+        shaped    = self.gamma * phi_next - phi_prev
 
-        phi_next  = phi_base + phi_lift + phi_pinch            # было: phi_next = phi_base + ...
-        shaped    = self.gamma * phi_next - phi_prev           # PBRS: γΦ(s') − Φ(s)
-
-
-        # держим, если одновременно поднят и зажат
+        # «держим» по текущему кадру
         if geo_ok and pinch:
             self._hold_streak += 1
         else:
             self._hold_streak = 0
         term_success = (self._hold_streak >= self.hold_steps)
 
-        # sparse для HER (по геометрии; pinch/hold в compute_reward не нужны)
+        # HER-соответствие: награда по текущему кадру
         r_sparse = float(self.compute_reward(cube, goal, info))
 
-        shaped   = self.gamma * phi_next - phi_prev
         act_pen  = self.act_l2 * float(np.square(a).sum())
         rate_pen = self.act_rate_l2 * float(np.square(a - self._a_prev).sum())
 
