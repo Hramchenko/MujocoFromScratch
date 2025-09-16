@@ -539,17 +539,15 @@ def _reset_robust(env):
         return out[0]
     return out
 
-def _step_robust(env, act) -> Tuple[Any, bool]:
-    """
-    Шаг среды, возвращает (obs, done) для VecEnv и Gymnasium.
-    """
+def _step_robust(env, act) -> Tuple[Any, dict, bool]:
     if _is_veclike_env(env):
         obs, rewards, dones, infos = env.step(act)
         done = bool(np.asarray(dones)[0])
-        return obs, done
+        info = infos[0] if isinstance(infos, (list, tuple)) else infos
+        return obs, (info or {}), done
     else:
         obs, r, term, trunc, info = env.step(act)
-        return obs, bool(term or trunc)
+        return obs, (info or {}), bool(term or trunc)
 
 # --- общий хелпер для клонирования нормализации (train -> eval/demo) ---
 def clone_vecnorm_stats(train_env, eval_venv):
@@ -777,6 +775,28 @@ class TouchCubeHER_Shaped(gym.Env):
         term = bool(term_success or (term_base and not self.ignore_base_termination))
 
         info = dict(info)
+
+        info["rew_parts"] = {
+            "total": float(r),
+            "sparse": float(r_sparse),
+            "shaping": float(shaped),
+            "act_l2": -float(act_pen),
+            "rate_l2": -float(rate_pen),
+            "posture": -float(posture_pen),
+            "energy": -float(energy_pen),
+            "floor": -float(floor_pen),
+            "push": -float(push_pen),
+            "limit": -float(limit_pen),
+            "time": -float(time_pen),
+        }
+        info["hold_streak"] = int(self._hold_streak)
+        info["geo_ok"] = bool(geo_ok)
+        info["pinch"] = bool(pinch)
+        # пометь причину окончания
+        info["term_success"] = bool(term_success)
+        info["term_base"] = bool(term_base)
+        info["truncated"] = bool(trunc)
+
         done_now = bool(term or trunc)
         if done_now:
             info["is_success"] = 1.0 if term_success else 0.0
@@ -1060,6 +1080,14 @@ class PeriodicViewerCallback(BaseCallback):
         base = _unwrap_to_base(inner)
         step_wall = self.pv_slowdown * (base.dt * base.substeps)
 
+
+        import matplotlib.pyplot as plt
+        plt.ion()
+        fig, ax = plt.subplots(figsize=(4, 6))
+        ax.axis("off")
+        txt = ax.text(0.0, 1.0, "", va="top", family="monospace", transform=ax.transAxes)
+        fig.canvas.manager.set_window_title("Reward HUD")        
+
         with mujoco.viewer.launch_passive(base.model, base.data,
                                           show_left_ui=False, show_right_ui=False) as viewer:
             for ep in range(self.pv_episodes):
@@ -1069,12 +1097,47 @@ class PeriodicViewerCallback(BaseCallback):
                 while viewer.is_running() and not done:
                     t0 = time.perf_counter()
                     act, _ = self.model.predict(obs, deterministic=True)
-                    obs, done = _step_robust(env_for_policy, act)
+                    obs, info, done = _step_robust(env_for_policy, act)
+
+                    def _fmt(info: dict) -> str:
+                        rp = info.get("rew_parts", {})
+                        lines = []
+                        if rp:
+                            lines += [
+                                f"r_total:  {rp.get('total', 0): .3f}",
+                                f"  sparse: {rp.get('sparse', 0): .3f}",
+                                f"  shape:  {rp.get('shaping', 0): .3f}",
+                                f"  act:    {rp.get('act_l2', 0): .3f}",
+                                f"  rate:   {rp.get('rate_l2', 0): .3f}",
+                                f"  post:   {rp.get('posture', 0): .3f}",
+                                f"  energy: {rp.get('energy', 0): .3f}",
+                                f"  floor:  {rp.get('floor', 0): .3f}",
+                                f"  push:   {rp.get('push', 0): .3f}",
+                                f"  limit:  {rp.get('limit', 0): .3f}",
+                                f"  time:   {rp.get('time', 0): .3f}",
+                            ]
+                        lines += [
+                            "",
+                            f"hold_streak: {info.get('hold_streak', 0)}",
+                            f"pinch/geoOK: {int(info.get('pinch', False))}/{int(info.get('geo_ok', False))}",
+                            f"terminated:  {int(info.get('term_success', False) or info.get('term_base', False))}",
+                            f"truncated:   {int(info.get('truncated', False))}",
+                        ]
+                        return "\n".join(lines)
+
+                    # …после obs, info, done = _step_robust(...)
+                    txt.set_text(_fmt(info))
+                    fig.canvas.draw_idle()
+                    fig.canvas.flush_events()
+
                     viewer.sync()
                     dtw = time.perf_counter() - t0
                     if step_wall > dtw:
                         time.sleep(step_wall - dtw)
 
+        plt.close(fig)
+        plt.ioff()
+        
         # 5) отметки в логи
         self.logger.record(f"{self.log_name}/last_step", float(self.model.num_timesteps))
         self.logger.record(f"{self.log_name}/episodes_shown", float(self.pv_episodes))
@@ -1199,7 +1262,7 @@ def demo_sac_her(args):
             while viewer.is_running() and not done:
                 t0 = time.perf_counter()
                 act, _ = model.predict(obs, deterministic=True)
-                obs, done = _step_robust(env, act)
+                obs, info, done = _step_robust(env, act)
                 viewer.sync()
                 dtw = time.perf_counter() - t0
                 if step_wall > dtw:
