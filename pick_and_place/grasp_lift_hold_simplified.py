@@ -180,9 +180,13 @@ class GraspLiftHoldHER(gym.Env):
         pinch = pinch_now
 
 
-        phi_next = self._phi_base() \
-                   - self.w_lift * max(0.0, (goal[2] - cube[2])) \
-                   + (self.w_pinch if pinch else 0.0)
+        lift_term = self.w_lift * max(0.0, (goal[2] - cube[2])) if self._lift_goal is not None else 0.0
+        phi_next = self._phi_base() - lift_term + (self.w_pinch if pinch else 0.0)
+
+
+        # phi_next = self._phi_base() \
+        #            - self.w_lift * max(0.0, (goal[2] - cube[2])) \
+        #            + (self.w_pinch if pinch else 0.0)
         shaped = self.gamma * phi_next - phi_prev
 
         # удержание
