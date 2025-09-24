@@ -510,7 +510,33 @@ class TouchCubeHER_Shaped(gym.Env):
     # --- Goal API: цель — обнулить (cube-eef) ---
     def compute_reward(self, achieved, desired, info):
         d = np.linalg.norm(achieved - desired, axis=-1)
-        return np.where(d < self.thresh_enter, 0.0, -1.0).astype(np.float32)
+        sparse = np.where(d < self.thresh_enter, 0.0, -1.0).astype(np.float32)
+        #print("zzz", desired.shape)
+        shaped = []
+        for idx, rec in enumerate(info):
+            #print("lll", rec)
+            R = rec["reward_calc"]
+            eef_prev, elbow_z_prev, eef, elbow_z = R["eef_prev"], R["elbow_z_prev"], R["eef"], R["elbow_z"]
+            try:
+                phi_prev = self._phi(desired[idx: idx+1], eef_prev[None, ...], elbow_z_prev)
+                phi_next = self._phi(desired[idx: idx+1], eef[None, ...], elbow_z)
+            except:
+                print("desired", desired.shape, desired)
+                print("eef", eef.shape, eef)
+                raise Exception()
+            
+            s = self.gamma * phi_next - phi_prev
+            if isinstance(s, np.ndarray):
+                if s.size != 1:
+                    raise Exception()
+                s = s.item()
+            s = float(s)
+            shaped.append(s)
+
+        shaped = np.array(shaped, dtype=np.float32)
+        #print("lll", shaped.shape)
+
+        return sparse + shaped
 
     # --- утилиты ---
     def _eef(self):  return self.base._eef_pos()
@@ -539,7 +565,7 @@ class TouchCubeHER_Shaped(gym.Env):
         """
         errvec = (cube_pos - eef).astype(np.float32)
         dist = min(np.linalg.norm(errvec), self.dist_cap)
-        top  = max(0.0, (cube_pos[2] + self.top_margin) - eef[2])
+        top  = max(0.0, (cube_pos[:, 2] + self.top_margin) - eef[:, 2])
         elbow = max(0.0, self.elbow_margin - elbow_z)
         return -(self.w_dist*dist + self.w_top*top + self.w_elbow*elbow)
     
@@ -565,9 +591,9 @@ class TouchCubeHER_Shaped(gym.Env):
             beta = float(self.action_smooth)
             a = (1.0 - beta) * self._a_prev + beta * a
 
-        phi_prev = self._phi(self._cube(), self._eef(), self._elbow_z())
+        eef_prev, elbow_z_prev = self._eef(), self._elbow_z()
         obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
-        phi_next = self._phi(self._cube(), self._eef(), self._elbow_z())
+        eef, elbow_z = self._eef(), self._elbow_z()
 
         # успех с удержанием+гистерезисом — по ||cube-eef||
         d = float(np.linalg.norm(self._errvec()))
@@ -583,9 +609,19 @@ class TouchCubeHER_Shaped(gym.Env):
         # r_sparse = float(self.compute_reward(self._errvec(), np.zeros(3, np.float32), info))
 
         # sparse reward: 0 (успех) / -1 иначе, теперь в абсолютных координатах
-        r_sparse = float(self.compute_reward(self._eef(), self._cube(), info))
+        #r_sparse = float(self.compute_reward(self._eef(), self._cube(), info))
 
-        shaped   = self.gamma * phi_next - phi_prev
+        #shaped   = self.gamma * phi_next - phi_prev
+
+        info_reward = {
+            "eef_prev": eef_prev.copy(),
+            "elbow_z_prev": elbow_z_prev,
+            "eef": eef.copy(),
+            "elbow_z": elbow_z,
+        }
+
+        reward = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [{"reward_calc":info_reward}]).item()
+
         act_pen  = self.act_l2 * float(np.square(a).sum())
         rate_pen = self.act_rate_l2 * float(np.square(a - self._a_prev).sum())
 
@@ -605,7 +641,7 @@ class TouchCubeHER_Shaped(gym.Env):
         # базовый штраф за шаг времени (чтобы не тянуть эпизод)
         time_pen = self.time_penalty_scale * float(self.base.time_penalty)
 
-        r = r_sparse + shaped - act_pen - rate_pen \
+        r = reward - act_pen - rate_pen \
             - (posture_pen + energy_pen + floor_pen + push_pen + limit_pen + time_pen)
 
 
@@ -617,8 +653,7 @@ class TouchCubeHER_Shaped(gym.Env):
 
         info["rew_parts"]= { #"reward_comp"] = {
             "total": float(r),
-            "sparse": float(r_sparse),
-            "shaping": float(shaped),
+            "sparse + shaping": float(reward),
             "act_l2": -float(act_pen),
             "rate_l2": -float(rate_pen),
             "posture": -float(posture_pen),
@@ -628,6 +663,7 @@ class TouchCubeHER_Shaped(gym.Env):
             "limit": -float(limit_pen),
             "time": -float(time_pen),
         }
+        info["reward_calc"] = info_reward
         # пометь причину окончания
         info["term_success"] = bool(term_success)
         info["term_base"] = bool(term_base)
@@ -769,6 +805,7 @@ def train_sac_her(args, wrapper_fn=None):
         replay_buffer_kwargs=dict(
             n_sampled_goal=args.n_sampled_goal,
             goal_selection_strategy=args.goal_strategy,
+            copy_info_dict=True,
         ),
         buffer_size=args.buffer_size,
         batch_size=args.batch_size,
