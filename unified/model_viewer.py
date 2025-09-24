@@ -73,22 +73,11 @@ class PeriodicViewerCallback(BaseCallback):
                     obs, info, done = step_robust(env_for_policy, act)
 
                     def _fmt(info: dict) -> str:
-                        rp = info.get("rew_parts", {})
+                        rp = info.get("reward_comp", {})
                         lines = []
                         if rp:
-                            lines += [
-                                f"r_total:  {rp.get('total', 0): .3f}",
-                                f"  sparse: {rp.get('sparse', 0): .3f}",
-                                f"  shape:  {rp.get('shaping', 0): .3f}",
-                                f"  act:    {rp.get('act_l2', 0): .3f}",
-                                f"  rate:   {rp.get('rate_l2', 0): .3f}",
-                                f"  post:   {rp.get('posture', 0): .3f}",
-                                f"  energy: {rp.get('energy', 0): .3f}",
-                                f"  floor:  {rp.get('floor', 0): .3f}",
-                                f"  push:   {rp.get('push', 0): .3f}",
-                                f"  limit:  {rp.get('limit', 0): .3f}",
-                                f"  time:   {rp.get('time', 0): .3f}",
-                            ]
+                            for k in rp:
+                                lines += [f"{k}:  {rp.get(k, 0): .3f}"]
                         lines += [
                             "",
                             f"hold_streak: {info.get('hold_streak', 0)}",
