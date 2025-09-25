@@ -540,7 +540,7 @@ class TouchCubeHER_Shaped(gym.Env):
         #         r = np.array(r, dtype=np.float32)[:, None]
         #     return r
 
-        F = make_dict_of_arrays(info, ["eef_prev", "elbow_z_prev", "eef", "elbow_z"])
+        F = make_dict_of_arrays(info, ["eef_prev", "elbow_z_prev", "eef", "elbow_z", "other_penalty"])
 
         d = np.linalg.norm(achieved - desired, axis=-1)
         sparse = np.where(d < self.thresh_enter, 0.0, -1.0).astype(np.float32)
@@ -559,8 +559,9 @@ class TouchCubeHER_Shaped(gym.Env):
         shaped = self.gamma * phi_next - phi_prev
         if shaped.shape[1] != 1:
             raise Exception()
+        other = F["other_penalty"]
 
-        return (sparse + shaped)[:, 0]
+        return (sparse + shaped + other)[:, 0]
 
     # --- утилиты ---
     def _eef(self):  return self.base._eef_pos()
@@ -648,14 +649,7 @@ class TouchCubeHER_Shaped(gym.Env):
 
         #shaped   = self.gamma * phi_next - phi_prev
 
-        info_reward = {
-            "eef_prev": eef_prev.copy(),
-            "elbow_z_prev": np.array([elbow_z_prev], dtype=np.float32),
-            "eef": eef.copy(),
-            "elbow_z": np.array([elbow_z], dtype=np.float32),
-        }
 
-        reward = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward]).item()
 
         act_pen  = self.act_l2 * float(np.square(a).sum())
         rate_pen = self.act_rate_l2 * float(np.square(a - self._a_prev).sum())
@@ -676,8 +670,21 @@ class TouchCubeHER_Shaped(gym.Env):
         # базовый штраф за шаг времени (чтобы не тянуть эпизод)
         time_pen = self.time_penalty_scale * float(self.base.time_penalty)
 
-        r = reward - act_pen - rate_pen \
-            - (posture_pen + energy_pen + floor_pen + push_pen + limit_pen + time_pen)
+        other_penalty = - act_pen - rate_pen \
+            - (posture_pen + energy_pen +  limit_pen)
+
+        info_reward = {
+            "eef_prev": eef_prev.copy(),
+            "elbow_z_prev": np.array([elbow_z_prev], dtype=np.float32),
+            "eef": eef.copy(),
+            "elbow_z": np.array([elbow_z], dtype=np.float32),
+            "other_penalty": np.array([other_penalty], dtype=np.float32)
+        }
+
+        reward = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward]).item()
+
+
+        r = reward - (push_pen + floor_pen + time_pen)
 
 
         self._a_prev = a
