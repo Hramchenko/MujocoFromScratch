@@ -6,7 +6,7 @@ python unified/manipulator_multitask.py \
   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 \
   --action-smooth 0.85 --action-scale-mul 0.95 \
   --ent-coef auto_0.05 --target-entropy -3.5 \
-  --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1
+  --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 \
    --tasks touch,lift --task-probs 0.6,0.4
 """
 

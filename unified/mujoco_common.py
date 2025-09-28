@@ -148,6 +148,58 @@ class SuccessMetricsCallback(BaseCallback):
         return True
 
 
+# === NEW: success_rate по задачам (rolling) ===
+from collections import defaultdict, deque
+
+class MultiTaskSuccessCallback(BaseCallback):
+    """
+    Логирует success_rate отдельно для каждого task (по info['task']).
+    Требование: VecMonitor должен прокидывать 'is_success' и 'task' (вы уже добавили).
+    - window: длина скользящего окна по эпизодам
+    - print_every: печатать в stdout каждые N завершённых эпизодов (0 = не печатать)
+    """
+    def __init__(self, window: int = 100, print_every: int = 0, verbose: int = 0):
+        super().__init__(verbose)
+        self.window = max(1, int(window))
+        self.print_every = int(print_every)
+        self._buffers = defaultdict(lambda: deque(maxlen=self.window))
+        self._ep_counter = 0
+
+    def _on_step(self) -> bool:
+        infos = self.locals.get("infos")
+        dones = self.locals.get("dones")
+        if infos is None or dones is None:
+            return True
+
+        # сбор завершённых эпизодов (батч по числу сред)
+        for i, done in enumerate(dones):
+            if not bool(done):
+                continue
+            info = infos[i] if isinstance(infos, (list, tuple)) else infos
+            task = str(info.get("task", "unknown"))
+            is_success = info.get("is_success", None)
+            if is_success is None:
+                continue
+            self._buffers[task].append(1 if bool(is_success) else 0)
+            self._ep_counter += 1
+
+        # запись в logger (TensorBoard/консоль SB3)
+        for task, buf in self._buffers.items():
+            if len(buf) > 0:
+                mean_val = sum(buf) / len(buf)
+                self.logger.record(f"rollout/success_rate/{task}", float(mean_val))
+                self.logger.record(f"rollout/episodes/{task}", len(buf))
+
+        # опционально печатаем в stdout раз в N эпизодов
+        if self.print_every > 0 and (self._ep_counter % self.print_every == 0) and self._ep_counter > 0:
+            parts = []
+            for task, buf in self._buffers.items():
+                mean_val = (sum(buf) / len(buf)) if len(buf) else 0.0
+                parts.append(f"{task}: {mean_val:.3f} (n={len(buf)})")
+            if parts:
+                print("[MultiTaskSuccess] " + " | ".join(parts))
+        return True
+
 # ======================== Вспомогательные обёртки/утилиты для VecEnv/Monitor ========================
 def first_inner_env(env):
     """Вернёт (obj, is_vec), где obj — первая внутренняя env (может быть Monitor/VecMonitor)."""
