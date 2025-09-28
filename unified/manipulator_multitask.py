@@ -7,7 +7,7 @@ python unified/manipulator_multitask.py \
   --action-smooth 0.85 --action-scale-mul 0.95 \
   --ent-coef auto_0.05 --target-entropy -3.5 \
   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1
-  --tasks touch
+   --tasks touch,lift --task-probs 0.6,0.4
 """
 
 
@@ -171,6 +171,218 @@ register_task("touch", _build_touch, [1, 0])
 # пример для будущей задачи:
 # from my_pick_and_lift import build_pick_and_lift
 # register_task("lift", build_pick_and_lift, [0, 1])
+
+
+
+# ========= Pick & Hold (lift) — HER-совместимая обёртка поверх TouchCubeHER_Shaped =========
+class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
+    """
+    Цель: захватить кубик (pinch) и поднять выше порога z_target, удержать N шагов.
+    Интерфейс GoalEnv как у родителя: achieved=eef_xyz, desired=cube_xyz (оба в ABS координатах).
+    Высота-цель передаётся через info['z_target'] (HER: copy_info_dict=True обязательно).
+    """
+
+    def __init__(self, base_env: TouchCube3DOF, *,
+                 lift_h: float = 0.05,          # добавка к стартовой высоте куба
+                 hold_steps: int = 5,           # сколько шагов держать выше порога
+                 pinch_required: bool = True,   # требовать «щипок» двух пальцев
+                 w_lift: float = 1.0,           # PBRS-добавка за прирост высоты куба
+                 **kw):
+        super().__init__(base_env=base_env, **kw)
+        self.lift_h = float(lift_h)
+        self.hold_steps = int(hold_steps)
+        self.pinch_required = bool(pinch_required)
+        self.w_lift = float(w_lift)
+
+        # внутреннее состояние эпизода
+        self._z_target = None
+        self._hold_streak = 0
+        self._ever_success = False  # факт достижения условия в эпизоде
+
+        # NB: пространства те же, что у родителя (совместимость с MultiTaskDispatchEnv)
+
+    # --- переопределяем reset: задаём цель по высоте на эпизод ---
+    def reset(self, *, seed=None, options=None):
+        obs, info = super().reset(seed=seed, options=options)  # это же переспаунит куб
+        cube_z = float(self.base._cube_pos()[2])
+        self._z_target = cube_z + self.lift_h
+        self._hold_streak = 0
+        self._ever_success = False
+        # отдаём в info для логов/вьюера/и HER (copy_info_dict=True)
+        if isinstance(info, dict):
+            info = dict(info)
+            info["z_target"] = float(self._z_target)
+        else:
+            info = {"z_target": float(self._z_target)}
+        return obs, info
+
+    # --- батчевый reward для HER (использует PBRS родителя + высотную добавку) ---
+    def compute_reward(self, achieved, desired, info_list):
+        # 1) PBRS как у родителя (тот же φ и «goal-independent» слагаемые из info)
+        F = make_dict_of_arrays(info_list, ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
+                                            "other_penalty", "cube_z", "cube_z_prev", "z_target", "pinch"])
+        d_abs = np.linalg.norm(achieved - desired, axis=-1)
+
+        # успех по lift: (pinch или не обязателен) и cube_z >= z_target
+        pinch = F["pinch"].astype(bool)
+        z_ok = F["cube_z"] >= F["z_target"]
+        lift_ok = (pinch | (~self.pinch_required)) & z_ok
+        sparse = np.where(lift_ok, 0.0, -1.0).astype(np.float32)
+
+        # PBRS-потенциал (как у TouchCubeHER_Shaped)
+        phi_prev = self.pbrs.phi(desired, F["eef_prev"], F["elbow_z_prev"])
+        phi_next = self.pbrs.phi(desired, F["eef"],     F["elbow_z"])
+        shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)  # (B,1) -> суммируем ниже
+
+        # дополнительный «лифт»-терм: рост высоты куба
+        dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)
+        lift_term = self.w_lift * dcz  # (B,)
+
+        other = F["other_penalty"][:, 0]  # (B,)
+        total = sparse + shaped[:, 0] + lift_term + other
+        return total.astype(np.float32)
+
+    # --- step: почти как у родителя, но успех по lift ---
+    def step(self, action):
+        a = np.asarray(action, dtype=np.float64) * self.action_scale_mul
+        if self.action_smooth < 1.0:
+            beta = float(self.action_smooth)
+            a = (1.0 - beta) * self._a_prev + beta * a
+
+        # пред-снимки
+        eef_prev, elbow_z_prev = self._eef(), self._elbow_z()
+        cube_z_prev = float(self.base._cube_pos()[2])
+
+        # шаг базовой физики
+        obs_vec, _r_base, term_base, trunc, info_base = self.base.step(a)
+        eef, elbow_z = self._eef(), self._elbow_z()
+        cube_z = float(self.base._cube_pos()[2])
+        pinch = bool(self.base._pinch_both_fingers_on_cube()) if self.base.has_gripper else False
+
+        # составляем info для reward (HER будет копировать это в буфер)
+        other_penalty = self._compose_other_penalty(a, info_base)  # как у родителя, вынесем ниже
+        info_reward = {
+            "eef_prev": eef_prev.copy(),
+            "elbow_z_prev": np.array([elbow_z_prev], dtype=np.float32),
+            "eef": eef.copy(),
+            "elbow_z": np.array([elbow_z], dtype=np.float32),
+            "other_penalty": np.array([other_penalty], dtype=np.float32),
+            "cube_z": np.array([cube_z], dtype=np.float32),
+            "cube_z_prev": np.array([cube_z_prev], dtype=np.float32),
+            "z_target": np.array([float(self._z_target)], dtype=np.float32),
+            "pinch": np.array([1.0 if pinch else 0.0], dtype=np.float32),
+        }
+
+        # считаем sparse+PBRS+lift доп. через наш compute_reward
+        reward_core = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward]).item()
+
+        # goal-независимые штрафы, которые остаются вне compute_reward (как в родителе)
+        push_pen = (self.w_push_contact * float(info_base.get("bad_touch", False))
+                    + self.w_push_disp  * float(info_base.get("cube_disp", 0.0))
+                    + self.w_push_vel   * float(info_base.get("cube_speed", 0.0)))
+        floor_pen = self.lambda_floor * (self.base.floor_penalty if info_base.get("touch_floor", False) else 0.0)
+        time_pen  = self.time_penalty_scale * float(self.base.time_penalty)
+        r = reward_core - (push_pen + floor_pen + time_pen)
+
+        # логика удержания успеха
+        lift_ok = (pinch if self.pinch_required else True) and (cube_z >= float(self._z_target))
+        if lift_ok:
+            self._hold_streak += 1
+        else:
+            self._hold_streak = 0
+        term_success = (self._hold_streak >= self.hold_steps)
+        if term_success:
+            self._ever_success = True
+
+        # финализация
+        self._a_prev = a
+        term = bool(term_success or (term_base and not self.ignore_base_termination))
+
+        info = dict(info_base)
+        info["z_target"] = float(self._z_target)
+        info["pinch"] = pinch
+        info["cube_z"] = cube_z
+        info["rew_parts"] = {
+            "total": float(r),
+            "sparse+shaping+lift": float(reward_core),
+            # NB: «other_penalty» уже внутри reward_core (как и у родителя)
+            "push": -float(push_pen),
+            "floor": -float(floor_pen),
+            "time": -float(time_pen),
+        }
+        info |= info_reward  # чтобы HER видел поля
+        info["term_success"] = bool(term_success)
+        info["term_base"] = bool(term_base)
+        info["truncated"] = bool(trunc)
+
+        done_now = bool(term or trunc)
+        if done_now:
+            info["is_success"] = 1.0 if self._ever_success else 0.0
+        else:
+            if "is_success" in info:
+                del info["is_success"]
+
+        return self._pack(obs_vec), float(r), term, trunc, info
+
+    # --- утилита: «другие штрафы», как у родителя ---
+    def _compose_other_penalty(self, a: np.ndarray, info_base: dict) -> float:
+        act_pen  = self.act_l2 * float(np.square(a).sum())
+        rate_pen = self.act_rate_l2 * float(np.square(a - self._a_prev).sum())
+        posture_pen = self.lambda_posture * float(info_base.get("posture", 0.0))
+        energy_pen  = self.lambda_energy  * float(info_base.get("energy", 0.0))
+        limit_pen = 0.0
+        if self.lambda_limit > 0.0:
+            q = self.base.data.qpos[:3].copy()
+            limit_pen = self.lambda_limit * float(np.sum(
+                self.base._hinge_penalty(q, self.base.jnt_ranges, width=self.limit_width)))
+        # NB: floor/push/time остаются вне other_penalty — как и у TouchCubeHER_Shaped
+        return - act_pen - rate_pen - (posture_pen + energy_pen + limit_pen)
+
+# --- билдер для pick&hold ---
+def build_pick_and_hold(base_env: TouchCube3DOF, args, train_mode: bool) -> gym.Env:
+    env = PickAndHoldHER_Shaped(
+        base_env=base_env,
+        # наследуем все параметры от touch (ваши args):
+        her_success_thresh=args.thresh,     # не критично для lift (успех считаем по высоте)
+        success_exit=args.success_exit,     # гистерезис можно оставить
+        success_hold=args.success_hold,     # в lift используется hold_steps, но пусть останется синхронизированным
+        gamma=args.gamma,
+        w_dist=args.w_dist,
+        w_top=max(args.w_top, 1.6),
+        top_margin=max(args.top_margin, 0.04),
+        w_elbow=args.w_elbow,
+        elbow_margin=max(args.elbow_margin, 0.06),
+        dist_cap=args.dist_cap,
+        act_l2=args.act_l2,
+        act_rate_l2=args.act_rate_l2,
+        action_smooth=args.action_smooth,
+        action_scale_mul=args.action_scale_mul,
+        ignore_base_termination=args.ignore_base_termination if train_mode else False,
+        lambda_posture=args.lambda_posture,
+        lambda_energy=args.lambda_energy,
+        lambda_floor=args.lambda_floor,
+        w_push_contact=args.w_push_contact,
+        w_push_disp=args.w_push_disp,
+        w_push_vel=args.w_push_vel,
+        lambda_limit=args.lambda_limit,
+        limit_width=args.limit_width,
+        time_penalty_scale=args.time_penalty_scale,
+        # lift-специфика:
+        lift_h=0.05,
+        hold_steps=max(5, args.success_hold),
+        pinch_required=True,
+        w_lift=1.0,
+    )
+    setattr(env, "task_name", "lift")
+    return env
+
+# где у вас регистрируются задачи:
+register_task("lift", build_pick_and_hold, [0, 1])  # если touch = [1,0], то lift = [0,1]
+
+
+
+
+
 
 def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
     """Если --tasks пусто → поведение как раньше (одна touch); иначе — MultiTaskDispatchEnv."""
