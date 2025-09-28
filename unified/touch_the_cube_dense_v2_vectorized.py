@@ -161,7 +161,7 @@ class TouchCube3DOF(gym.Env):
     def seed(self, seed=None):
         self._rng = np.random.default_rng(seed)
 
-    def reset(self, *, seed=None, options=None):
+    def reset_(self, cube_pos, *, seed=None, options=None):
         super().reset(seed=seed)
         if seed is not None:
             self.seed(seed)
@@ -169,9 +169,16 @@ class TouchCube3DOF(gym.Env):
         mujoco.mj_resetData(self.model, self.data)
 
         # случайная умеренная поза
-        start_q = np.array([0.0,
-                            self._rng.uniform(-0.3, 0.3),
-                            self._rng.uniform(-0.2, 0.2)], dtype=np.float64)
+        # start_q = np.array([0.0,
+        #                     self._rng.uniform(-0.3, 0.3),
+        #                     self._rng.uniform(-0.2, 0.2)], dtype=np.float64)
+
+        start_q = np.array([np.deg2rad(0.0),
+                            np.deg2rad(-60.0),
+                            np.deg2rad(90.0)], dtype=np.float64)
+
+
+        
         self.data.qpos[0:3] = start_q
         if self.has_gripper and self.data.ctrl.shape[0] >= 4:
             self.data.ctrl[:3] = start_q
@@ -180,6 +187,20 @@ class TouchCube3DOF(gym.Env):
         else:
             self.data.ctrl[:]  = start_q
 
+        x, y, z = cube_pos
+        quat  = quat_from_eulerXYZ(0, 0, self._rng.uniform(-math.pi, math.pi))
+        set_freejoint_pose(self.model, self.data, "cube_free", np.array([x, y, z]), quat)
+
+        mujoco.mj_forward(self.model, self.data)
+        self._step_count     = 0
+        self._episode_idx   += 1
+        self._prev_cube_pos  = self._cube_pos()
+
+        obs  = self._get_obs()
+        info = {"distance": self._distance()}
+        return obs, info
+
+    def reset(self, *, seed=None, options=None):
         # куррикулум спауна цели
         if not self.curriculum:
             yaw = self._rng.uniform(-math.pi, math.pi)
@@ -200,17 +221,8 @@ class TouchCube3DOF(gym.Env):
                 z   = self._rng.uniform(0.06, 0.10)
 
         x, y  = r * math.cos(yaw), r * math.sin(yaw)
-        quat  = quat_from_eulerXYZ(0, 0, self._rng.uniform(-math.pi, math.pi))
-        set_freejoint_pose(self.model, self.data, "cube_free", np.array([x, y, z]), quat)
-
-        mujoco.mj_forward(self.model, self.data)
-        self._step_count     = 0
-        self._episode_idx   += 1
-        self._prev_cube_pos  = self._cube_pos()
-
-        obs  = self._get_obs()
-        info = {"distance": self._distance()}
-        return obs, info
+        cube_pos = (x, y, z)        
+        return self.reset_(cube_pos=cube_pos, seed=seed, options=options)
 
     def step(self, action):
         action = np.clip(action, -1.0, 1.0).astype(np.float64)
@@ -613,9 +625,36 @@ class TouchCubeHER_Shaped(gym.Env):
         dg = self._cube().astype(np.float32)  # desired  = абсолютная позиция куба
         return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
 
-    # --- Gym API ---
+
+
+
+
     def reset(self, *, seed=None, options=None):
-        obs_vec, info = self.base.reset(seed=seed, options=options)
+        rng = self.base._rng
+        episode = self.base._episode_idx
+        # куррикулум спауна цели
+
+        # if episode < 500:
+        #     yaw = rng.uniform(-np.deg2rad(60), np.deg2rad(60))
+        #     r   = rng.uniform(0.30, 0.50)
+        #     z   = 0.08
+        # elif episode < 1500:
+        #     yaw = rng.uniform(-np.deg2rad(120), np.deg2rad(120))
+        #     r   = rng.uniform(0.25, 0.55)
+        #     z   = rng.uniform(0.07, 0.09)
+        # else:
+        #     yaw = rng.uniform(-math.pi, math.pi)
+        #     r   = rng.uniform(0.25, 0.55)
+        #     z   = rng.uniform(0.06, 0.10)
+
+        yaw = rng.uniform(-np.deg2rad(30), np.deg2rad(30))
+        r   = rng.uniform(0.35, 0.45)
+        z   = 0.08
+
+        x, y  = r * math.cos(yaw), r * math.sin(yaw)
+        cube_pos = (x, y, z)        
+        obs_vec, info = self.base.reset_(cube_pos=cube_pos, seed=seed, options=options)
+
         self._a_prev.fill(0.0)
         self._succ_streak = 0
         self._ever_success = False
@@ -628,6 +667,7 @@ class TouchCubeHER_Shaped(gym.Env):
             a = (1.0 - beta) * self._a_prev + beta * a
 
         eef_prev, elbow_z_prev = self._eef(), self._elbow_z()
+
         obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
         eef, elbow_z = self._eef(), self._elbow_z()
 
@@ -1052,7 +1092,12 @@ def build_argparser():
 
 
 def main():
+    import shlex
+    #cmd_string = """  --n-envs 2 --env-type subproc --normalize   --train-steps 600000 --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy -3.5   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1"""
+    #args = build_argparser().parse_args(shlex.split(cmd_string))
+
     args = build_argparser().parse_args()
+
     if args.train_steps > 0:
         train_sac_her(args)
     if args.demo_episodes > 0:
