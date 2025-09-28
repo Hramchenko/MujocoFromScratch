@@ -197,3 +197,24 @@ def get_max_ep_len_from_any(env) -> int:
         return env.base.max_steps
     except Exception:
         return 1000
+
+def make_dict_of_arrays(objs, keys):
+    """
+    objs: list[dict[str, np.ndarray]]
+    -> dict[str, np.ndarray] где по оси 0 — индекс по списку
+    """
+
+    out = {}
+
+    for k in keys:
+        a0 = np.asarray(objs[0][k])
+        shape = (len(objs),) + a0.shape
+        dtype = a0.dtype
+        buf = np.empty(shape, dtype=dtype)  # предвыделение под всё
+
+        # быстрый цикл присваивания без доп. структур
+        for i, d in enumerate(objs):
+            buf[i] = d[k]  # копирование «вместо stack»
+        out[k] = buf
+
+    return out

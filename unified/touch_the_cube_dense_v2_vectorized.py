@@ -416,26 +416,8 @@ class TouchCube3DOF(gym.Env):
         return float(np.linalg.norm(self._eef_pos() - self._cube_pos()))
 
 
-def make_dict_of_arrays(objs, keys):
-    """
-    objs: list[dict[str, np.ndarray]]
-    -> dict[str, np.ndarray] где по оси 0 — индекс по списку
-    """
+from penalties import PBRS
 
-    out = {}
-
-    for k in keys:
-        a0 = np.asarray(objs[0][k])
-        shape = (len(objs),) + a0.shape
-        dtype = a0.dtype
-        buf = np.empty(shape, dtype=dtype)  # предвыделение под всё
-
-        # быстрый цикл присваивания без доп. структур
-        for i, d in enumerate(objs):
-            buf[i] = d[k]  # копирование «вместо stack»
-        out[k] = buf
-
-    return out
 
 
 # ======================== HER-обёртка (relative-goal + shaping) ========================
@@ -493,14 +475,15 @@ class TouchCubeHER_Shaped(gym.Env):
         self.thresh_enter = float(her_success_thresh)
         self.thresh_exit = float(success_exit)
         self.success_hold = int(success_hold)
-        self.gamma = float(gamma)
+        # self.gamma = float(gamma)
 
-        self.w_dist = float(w_dist)
-        self.w_top = float(w_top)
-        self.top_margin = float(top_margin)
-        self.w_elbow = float(w_elbow)
-        self.elbow_margin = float(elbow_margin)
-        self.dist_cap = float(dist_cap)
+        # self.w_dist = float(w_dist)
+        # self.w_top = float(w_top)
+        # self.top_margin = float(top_margin)
+        # self.w_elbow = float(w_elbow)
+        # self.elbow_margin = float(elbow_margin)
+        # self.dist_cap = float(dist_cap)
+        self.pbrs = PBRS(gamma=gamma, dist_cap=dist_cap, elbow_margin=elbow_margin, top_margin=top_margin, w_elbow=w_elbow, w_top=w_top, w_dist=w_dist)
 
         self.act_l2 = float(act_l2)
         self.act_rate_l2 = float(act_rate_l2)
@@ -541,17 +524,6 @@ class TouchCubeHER_Shaped(gym.Env):
     # --- Goal API: цель — обнулить (cube-eef) ---
     def compute_reward(self, achieved, desired, info):
 
-        # def F(key):
-        #     r = []
-        #     for rec in info:
-        #         R = rec["reward_calc"]
-        #         r.append(R[key])
-        #     if isinstance(r[0], np.ndarray):
-        #         r = np.concatenate(r, 0)
-        #     else:
-        #         r = np.array(r, dtype=np.float32)[:, None]
-        #     return r
-
         F = make_dict_of_arrays(info, ["eef_prev", "elbow_z_prev", "eef", "elbow_z", "other_penalty"])
 
         d = np.linalg.norm(achieved - desired, axis=-1)
@@ -560,15 +532,15 @@ class TouchCubeHER_Shaped(gym.Env):
         eef_prev, elbow_z_prev, eef, elbow_z = F["eef_prev"], F["elbow_z_prev"], F["eef"], F["elbow_z"]
 
         try:
-            phi_prev = self._phi(desired, eef_prev, elbow_z_prev)
-            phi_next = self._phi(desired, eef, elbow_z)
+            phi_prev = self.pbrs.phi(desired, eef_prev, elbow_z_prev)
+            phi_next = self.pbrs.phi(desired, eef, elbow_z)
         except:
             print("eef", eef)
             print("elbow_z", elbow_z)
             print("desired", desired)
             raise Exception()
             
-        shaped = self.gamma * phi_next - phi_prev
+        shaped = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)
         if shaped.shape[1] != 1:
             raise Exception()
         other = F["other_penalty"]
@@ -581,41 +553,7 @@ class TouchCubeHER_Shaped(gym.Env):
     def _errvec(self): return (self._cube() - self._eef()).astype(np.float32)
     def _elbow_z(self): return float(self.base.data.xpos[self.elbow_bid][2])
 
-    def _phi(self, cube_pos, eef, elbow_z) -> float:
-        """
-        Это потенциальная функция Φ(s), из которой далее строится PBRS-шейпинг:
-        shaping = γ·Φ(s′) − Φ(s). Если робот делает «правильное» действие (подходит к кубу, поднимает хватку над кубом, не опускает «локоть»), сумма штрафов уменьшается → Φ становится более высокой (т.к. стоит минус перед суммой) → разность γΦ(s′)−Φ(s) положительная и даёт дополнительную награду. Такой шейпинг по теореме Ng–Harada–Russell не меняет оптимальную политику, если используется именно как разность потенциалов между соседними состояниями (а не как абсолютная добавка в каждом шаге) — поэтому это безопасный способ «подталкивать» политику без искажения цели обучения. 
-        people.eecs.berkeley.edu
-        +1
 
-        (Доп. факт: PBRS эквивалентен особой инициализации Q-значений, что даёт ещё интуиции о том, почему он ускоряет обучение. 
-        arXiv
-        )
-
-        Интерпретация трёх слагаемых:
-
-        dist (с dist_cap) — тянет EEF к кубу, но не раздувает градиенты на дальних расстояниях.
-
-        top — штрафует, если EEF ниже плоскости «чуть выше куба» (куб.z + top_margin): подталкивает подводить хват сверху.
-
-        elbow — мягкое требование держать «локоть» выше порога (геометрическая безопасность/кинетика).
-        """
-        errvec = (cube_pos - eef).astype(np.float32)
-        dist = np.minimum(np.linalg.norm(errvec, axis=1), self.dist_cap)[:, None]
-        if dist.shape[0] != errvec.shape[0]:
-            print("zzz", errvec.shape, dist.shape)
-            raise Exception()
-        top  = np.maximum(0.0, (cube_pos[:, 2:2+1] + self.top_margin) - eef[:, 2:2+1])
-        if top.shape[0] != errvec.shape[0]:
-            raise Exception()
-        elbow = np.maximum(0.0, self.elbow_margin - elbow_z)
-        result = -(self.w_dist*dist + self.w_top*top + self.w_elbow*elbow)
-        if (result.shape[0] != errvec.shape[0]) or (result.shape[1] != 1):
-            print("rrr", result.shape)
-            print("TTT", (self.w_dist*dist).shape, (self.w_top*top).shape, (self.w_elbow*elbow).shape)
-            raise Exception()
-
-        return result
     
     
 
