@@ -456,22 +456,39 @@ def make_env_demo(args, clone_from=None, wrapper_fn=None):
         return venv
     return Monitor(env, info_keywords=("is_success", "distance", "task"))
 
+import os
+import touch_the_cube_dense_v2_vectorized as base  # модуль, где лежит train_sac_her
+
+# подменяем фабрики окружений базового раннера
+base._make_single_env   = _make_single_env
+base.make_vec_env_train = make_vec_env_train
+base.make_env_demo      = make_env_demo
+
 # =========================
 # CLI: расширяем базовый парсер
 # =========================
 def build_argparser_multitask():
-    p = build_argparser()  # из базового файла
+    p = base.build_argparser()  # из базового файла
     p.add_argument("--tasks", type=str, default="",
                    help="Список задач через запятую, напр.: 'touch,lift'. Пусто = одна touch.")
     p.add_argument("--task-probs", type=str, default="",
                    help="Вероятности выбора задач через запятую (сумма=1), напр.: '0.7,0.3'. Пусто = равномерно.")
     return p
 
+
+
+
+
 # =========================
 # main
 # =========================
 def main():
-    args = build_argparser_multitask().parse_args()
+
+    import shlex
+    cmd_string = """ --n-envs 1 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --tasks touch,lift --task-probs 0.6,0.4"""
+    args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
+
+    # args = build_argparser_multitask().parse_args()
     if args.train_steps > 0:
         train_sac_her(args)   # используем реализацию из базового файла
     if args.demo_episodes > 0:
