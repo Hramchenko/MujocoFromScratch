@@ -544,8 +544,8 @@ class TouchCubeHER_Shaped(gym.Env):
         if shaped.shape[1] != 1:
             raise Exception()
         other = F["other_penalty"]
-
-        return (sparse + shaped + other)[:, 0]
+        r = (sparse + shaped + other)[:, 0]
+        return r
 
     # --- утилиты ---
     def _eef(self):  return self.base._eef_pos()
@@ -849,6 +849,7 @@ def train_sac_her(args, wrapper_fn=None):
     callback_list: List[BaseCallback] = [
         CurriculumCallback(boundaries=boundaries),
         SuccessMetricsCallback(window=args.stats_window_size),
+        MultiTaskSuccessCallback(window=args.stats_window_size, print_every=100),
     ]
 
     # Периодический viewer

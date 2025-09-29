@@ -130,9 +130,10 @@ class MultiTaskDispatchEnv(gym.Env):
             mask = np.array([t == name for t in tasks], dtype=bool)
             if mask.any():
                 sel = np.where(mask)[0]
-                rewards[sel] = self.tasks[idx].compute_reward(
+                rewards_ = self.tasks[idx].compute_reward(
                     achieved[mask], desired[mask], [infos[k] for k in sel]
                 )
+                rewards[mask] = rewards_
         return rewards
 
     # опциональные прокси
@@ -237,9 +238,12 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # дополнительный «лифт»-терм: рост высоты куба
         dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)
         lift_term = self.w_lift * dcz  # (B,)
-
-        other = F["other_penalty"][:, 0]  # (B,)
-        total = sparse + shaped[:, 0] + lift_term + other
+        other = F["other_penalty"]
+        if (lift_term.shape[1] != 1) or (other.shape[1] != 1) or (shaped.shape[1] != 1) or (lift_ok.shape[1] != 1):
+            raise Exception()
+        total = (sparse + shaped + lift_term + other)[:, 0]
+        if total.ndim != 1:
+            raise Exception
         return total.astype(np.float32)
 
     # --- step: почти как у родителя, но успех по lift ---
