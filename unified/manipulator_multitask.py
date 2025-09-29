@@ -85,6 +85,13 @@ class MultiTaskDispatchEnv(gym.Env):
         self.action_space = base_act_space
         self._active_idx = 0
 
+        # В начале __init__ после self.task_names/onehots:
+        self._name2idx = {n: i for i, n in enumerate(self.task_names)}
+        self.view_task_idx: int | None = None   # <- если не None, фиксируем задачу для визуализации
+
+        
+        self._bases = [ unwrap_to_base(t) for t in self.tasks ]  # может содержать None
+
     def _choose(self):
         if self._probs is None:
             self._active_idx = int(self._rng.integers(low=0, high=len(self.tasks)))
@@ -150,6 +157,40 @@ class MultiTaskDispatchEnv(gym.Env):
         for t in self.tasks:
             if hasattr(t, "close"):
                 t.close()
+
+    def set_view_task(self, name_or_idx):
+        """Зафиксировать задачу для демонстрации (reset/step всегда этой задачи)."""
+        if isinstance(name_or_idx, str):
+            key = name_or_idx.strip().lower()
+            assert key in self._name2idx, f"Unknown task '{name_or_idx}', choices: {self.task_names}"
+            self.view_task_idx = self._name2idx[key]
+        else:
+            idx = int(name_or_idx)
+            assert 0 <= idx < len(self.tasks), "view_task index out of range"
+            self.view_task_idx = idx
+
+    def clear_view_task(self):
+        """Снять фиксацию (вернуть эпизодный случайный выбор)."""
+        self.view_task_idx = None
+
+    # --- ИЗМЕНЕНО: выбор активной задачи ---
+    def _choose(self):
+        if self.view_task_idx is not None:
+            self._active_idx = int(self.view_task_idx)
+        else:
+            if self._probs is None:
+                self._active_idx = int(self._rng.integers(low=0, high=len(self.tasks)))
+            else:
+                self._active_idx = int(self._rng.choice(len(self.tasks), p=self._probs))
+
+    # --- НОВОЕ: свойство .base для viewer (указывает на base активной/зафиксированной задачи) ---
+    @property
+    def base(self):
+        idx = self._active_idx if self.view_task_idx is None else int(self.view_task_idx)
+        b = self._bases[idx]
+        if b is None:
+            raise AttributeError("Selected task does not expose `.base` for viewer")
+        return b                
 
 # =========================
 # Билдеры и сборка MultiTask
@@ -426,6 +467,9 @@ def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
 def _make_single_env(args, seed_offset: int, train_mode: bool, wrapper_fn=None):
     def _thunk():
         env = make_tasks_or_dispatch(args, train_mode=train_mode, wrapper_fn=wrapper_fn)
+        
+        # wrap = wrapper_fn or make_task_wrapper
+        # env = wrap(env, args, train_mode)
         if hasattr(env, "set_curriculum_stage"):
             env.set_curriculum_stage(0)
         if args.seed is not None:
@@ -441,24 +485,81 @@ def make_vec_env_train(args, wrapper_fn=None):
     venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
     return venv
 
+# def make_env_demo(args, clone_from=None, wrapper_fn=None):
+#     env = _make_single_env(args, seed_offset=0, train_mode=False, wrapper_fn=wrapper_fn)()
+#     venv = DummyVecEnv([lambda: env])
+#     if args.normalize:
+#         venv = DummyVecEnv([lambda: env])
+#         if clone_from is not None:
+#             venv = clone_vecnorm_stats(clone_from, venv)
+#             venv.training = False; venv.norm_reward = False
+#         elif os.path.exists(args.vecnorm_path):
+#             venv = VecNormalize.load(args.vecnorm_path, venv)
+#             venv.training = False; venv.norm_reward = False
+#             if isinstance(venv.obs_rms, dict):
+#                 venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms else list(venv.obs_rms.keys()))
+#         else:
+#             venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
+#             venv.training = False; venv.norm_reward = False
+#         venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
+#         return venv
+#     return Monitor(env, info_keywords=("is_success", "distance", "task"))
+
+
 def make_env_demo(args, clone_from=None, wrapper_fn=None):
+    """
+    Собирает одиночную env для демо/вьюера.
+    - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
+    - Если включена нормализация: оборачиваем в DummyVecEnv -> VecNormalize (clone/load/new, freeze stats) -> VecMonitor.
+    - Иначе: обычный Monitor.
+    """
+    # 1) Создаём "сырую" среду (без VecNormalize/Monitor)
     env = _make_single_env(args, seed_offset=0, train_mode=False, wrapper_fn=wrapper_fn)()
+
+    # 2) Если это MultiTaskDispatchEnv и пользователь задал конкретную задачу для показа — фиксируем её
+    pv_task = getattr(args, "pv_task", "")
+    try:
+        # импорт здесь, чтобы функция не зависела жёстко от порядка импорта модулей
+        from multitask_dispatching import MultiTaskDispatchEnv  # или оттуда, где объявлен класс
+    except Exception:
+        MultiTaskDispatchEnv = None  # fallback: просто пропустим фиксацию
+
+    if pv_task and MultiTaskDispatchEnv is not None and isinstance(env, MultiTaskDispatchEnv):
+        env.set_view_task(pv_task)  # теперь reset/step будут всегда этой задачи, и .base станет доступен для viewer
+
+    # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
         venv = DummyVecEnv([lambda: env])
+
         if clone_from is not None:
+            # Клонируем статы нормализации из тренировочной среды
             venv = clone_vecnorm_stats(clone_from, venv)
-            venv.training = False; venv.norm_reward = False
+            venv.training = False
+            venv.norm_reward = False
+
         elif os.path.exists(args.vecnorm_path):
+            # Грузим сохранённые статы
             venv = VecNormalize.load(args.vecnorm_path, venv)
-            venv.training = False; venv.norm_reward = False
+            venv.training = False
+            venv.norm_reward = False
+            # Для Dict-obs нормализуем только те ключи, для которых есть статы
             if isinstance(venv.obs_rms, dict):
-                venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms else list(venv.obs_rms.keys()))
+                venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms
+                                      else list(venv.obs_rms.keys()))
         else:
-            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
-            venv.training = False; venv.norm_reward = False
+            # Пустая (замороженная) нормализация
+            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
+                                norm_obs_keys=["observation"])
+            venv.training = False
+            venv.norm_reward = False
+
+        # Логируем полезные поля из info (task нужен для per-task success_rate)
         venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
         return venv
+
+    # 4) Без нормализации — одиночный Monitor
     return Monitor(env, info_keywords=("is_success", "distance", "task"))
+
 
 import os
 import touch_the_cube_dense_v2_vectorized as base  # модуль, где лежит train_sac_her
@@ -477,6 +578,9 @@ def build_argparser_multitask():
                    help="Список задач через запятую, напр.: 'touch,lift'. Пусто = одна touch.")
     p.add_argument("--task-probs", type=str, default="",
                    help="Вероятности выбора задач через запятую (сумма=1), напр.: '0.7,0.3'. Пусто = равномерно.")
+    p.add_argument("--pv-task", type=str, default="",
+               help="Имя задачи для визуализации (touch/lift/...). Пусто — без фиксации.")
+
     return p
 
 
