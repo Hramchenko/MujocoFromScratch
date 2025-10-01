@@ -200,6 +200,232 @@ class MultiTaskSuccessCallback(BaseCallback):
                 print("[MultiTaskSuccess] " + " | ".join(parts))
         return True
 
+from collections import defaultdict, deque
+from typing import Optional, Literal
+from stable_baselines3.common.callbacks import BaseCallback
+
+# =========================
+# 3) AdaptiveCurriculumCallback
+# =========================
+class AdaptiveCurriculumCallback(BaseCallback):
+    """
+    Адаптивно меняет curriculum stage по success_rate в окне завершённых эпизодов.
+    Работает и «как есть» (общая метрика), и через TaskRoutedCallback (пер- тасково).
+    Параметры:
+      window               — длина окна в эпизодах
+      threshold            — порог для повышения стадии
+      lower_threshold      — порог для понижения (или None)
+      min_stage, max_stage — границы стадий
+      cooldown_episodes    — сколько завершённых эпизодов ждать между изменениями
+    """
+    def __init__(
+        self,
+        window: int = 100,
+        threshold: float = 0.7,
+        lower_threshold: Optional[float] = None,
+        min_stage: int = 0,
+        max_stage: Optional[int] = None,
+        cooldown_episodes: int = 100,
+        verbose: int = 0,
+    ):
+        super().__init__(verbose)
+        self.window = int(window)
+        self.threshold = float(threshold)
+        self.lower_threshold = None if lower_threshold is None else float(lower_threshold)
+        self.min_stage = int(min_stage)
+        self.max_stage = None if max_stage is None else int(max_stage)
+        self.cooldown_episodes = int(cooldown_episodes)
+
+        self._buf = deque(maxlen=self.window)  # 0/1 по завершённым эпизодам
+        self._stage = self.min_stage
+        self._since = 0
+
+    def _apply_stage(self, new_stage: int, task_kwargs):
+        new_stage = int(new_stage)
+        # # разнести по воркерам
+        # try:
+        #     self.training_env.env_method("set_curriculum_stage", new_stage)
+        # except Exception:
+        #     env = self.training_env
+        #     if hasattr(env, "set_curriculum_stage"):
+        #         env.set_curriculum_stage(new_stage)
+        # self._stage = new_stage
+        self.training_env.env_method("set_curriculum_stage", new_stage, **task_kwargs)
+        self._since = 0
+        if self.verbose:
+            print(f"[AdaptiveCurriculum] stage -> {self._stage}")
+
+    def _on_training_start(self, task_kwargs={}) -> None:
+        self._apply_stage(self._stage, task_kwargs)
+
+    def _on_step(self, task_kwargs={}) -> bool:
+        infos = self.locals.get("infos")
+        dones = self.locals.get("dones")
+        if infos is None or dones is None:
+            return True
+
+        # собрать завершённые эпизоды
+        for i, done in enumerate(dones):
+            if not bool(done):
+                continue
+            info = infos[i] if isinstance(infos, (list, tuple)) else infos
+            is_success = info.get("is_success")
+            if is_success is None:
+                continue
+            self._buf.append(1 if bool(is_success) else 0)
+            self._since += 1
+
+        # лог
+        if len(self._buf):
+            sr = sum(self._buf) / len(self._buf)
+            self.logger.record("curriculum/stage", float(self._stage))
+            self.logger.record("curriculum/success_rate_window", float(sr))
+
+        # менять стадию не чаще, чем раз в cooldown_episodes
+        if self._since < self.cooldown_episodes or len(self._buf) < max(1, self.window // 4):
+            return True
+
+        sr = (sum(self._buf) / len(self._buf)) if len(self._buf) else 0.0
+        # апгрейд
+        if sr >= self.threshold:
+            next_stage = self._stage + 1
+            if (self.max_stage is None) or (next_stage <= self.max_stage):
+                self._apply_stage(next_stage, task_kwargs)
+            return True
+        # даунгрейд
+        if (self.lower_threshold is not None) and (sr < self.lower_threshold):
+            next_stage = max(self.min_stage, self._stage - 1)
+            if next_stage != self._stage:
+                self._apply_stage(next_stage, task_kwargs)
+        return True
+
+
+
+from typing import Dict, Optional, List
+from collections import defaultdict
+from stable_baselines3.common.callbacks import BaseCallback
+
+class TaskRoutedCallback(BaseCallback):
+    """
+    Роутит события по info['task'] в заданные колбэки.
+    - Можно передать default_callback для задач без явного ключа.
+    Пример:
+        routed = TaskRoutedCallback(
+            task_callbacks={
+                "touch": cb_touch,
+                "lift":  cb_lift,
+            },
+            default_callback=cb_all,      # опционально
+            route_steps=True,
+        )
+    """
+    def __init__(
+        self,
+        task_callbacks: Dict[str, BaseCallback],
+        default_callback: Optional[BaseCallback] = None,
+        verbose: int = 0,
+    ):
+        super().__init__(verbose)
+        self.task_callbacks = dict(task_callbacks)
+        self.default_callback = default_callback
+
+
+    # корректная инициализация детей
+    def init_callback(self, model) -> None:
+        super().init_callback(model)
+        for cb in list(self.task_callbacks.values()) + ([self.default_callback] if self.default_callback else []):
+            if cb is None: 
+                continue
+            cb.init_callback(model)
+
+    # проброс жизненных хуков
+    def on_training_start(self, locals_: dict[str, Any], globals_: dict[str, Any]) -> None:
+        for cb in self._children(): cb.on_training_start(locals_, globals_)
+    def on_rollout_start(self) -> None:
+        for cb in self._children(): cb.on_rollout_start()
+    def on_rollout_end(self) -> None:
+        for cb in self._children(): cb.on_rollout_end()
+    def on_training_end(self) -> None:
+        for cb in self._children(): cb.on_training_end()
+
+    def _children(self) -> List[BaseCallback]:
+        kids = list(self.task_callbacks.values())
+        if self.default_callback is not None:
+            kids.append(self.default_callback)
+        return kids
+
+    def _route_to_child(self, child: BaseCallback, infos, dones) -> bool:
+        """Подменяем child.locals на отфильтрованный батч и зовём _on_step()."""
+        saved_locals = child.locals
+        child.locals = dict(self.locals)
+        child.locals["infos"] = infos
+        child.locals["dones"] = dones
+        try:
+            ok = child._on_step()
+            return (ok is not False)
+        finally:
+            child.locals = saved_locals
+
+    def _on_step(self) -> bool:
+        infos = self.locals.get("infos")
+        dones = self.locals.get("dones")
+        if infos is None or dones is None:
+            return True
+
+        # -------- per-step роутинг (все транзиции) --------
+
+        per_task_step = defaultdict(lambda: {"infos": [], "dones": []})
+        for i, info in enumerate(infos):
+            task = str((info or {}).get("task", ""))
+            per_task_step[task]["infos"].append(info)
+            per_task_step[task]["dones"].append(bool(dones[i]) if isinstance(dones, (list, tuple)) else bool(dones))
+
+        result = True
+        for task, pack in per_task_step.items():
+            child = self.task_callbacks.get(task, self.default_callback)
+            if child is None:
+                continue
+            if not self._route_to_child(child, pack["infos"], pack["dones"]):
+                result = False
+        return result
+
+from typing import List
+
+class SequentialCallback(BaseCallback):
+    """Вызывает список колбэков по очереди; если кто-то вернул False — останавливаемся."""
+    def __init__(self, callbacks: List[BaseCallback], verbose: int = 0):
+        super().__init__(verbose)
+        self.callbacks = list(callbacks)
+
+    def init_callback(self, model) -> None:
+        super().init_callback(model)
+        for cb in self.callbacks:
+            cb.init_callback(model)
+
+    def on_training_start(self, locals_: dict[str, Any], globals_: dict[str, Any]) -> None:
+        for cb in self.callbacks:
+            cb.on_training_start(locals_, globals_)
+
+    def on_rollout_start(self) -> None:
+        for cb in self.callbacks:
+            cb.on_rollout_start()
+
+    def on_rollout_end(self) -> None:
+        for cb in self.callbacks:
+            cb.on_rollout_end()
+
+    def on_training_end(self) -> None:
+        for cb in self.callbacks:
+            cb.on_training_end()
+
+    def on_step(self) -> bool:
+        for cb in self.callbacks:
+            if cb._on_step() is False:
+                return False
+        return True
+
+
+
 # ======================== Вспомогательные обёртки/утилиты для VecEnv/Monitor ========================
 def first_inner_env(env):
     """Вернёт (obj, is_vec), где obj — первая внутренняя env (может быть Monitor/VecMonitor)."""

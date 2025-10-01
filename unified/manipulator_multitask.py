@@ -412,7 +412,13 @@ def main():
 
     # args = build_argparser_multitask().parse_args()
     if args.train_steps > 0:
-        train_sac_her(args)   # используем реализацию из базового файла
+
+        curriculum = TaskRoutedCallback({
+            "touch": AdaptiveCurriculumCallback(threshold=0.8),
+            "lift": AdaptiveCurriculumCallback()
+        })        
+
+        train_sac_her(args, curriculum_callback=curriculum)   # используем реализацию из базового файла
     if args.demo_episodes > 0:
         demo_sac_her(args)
 

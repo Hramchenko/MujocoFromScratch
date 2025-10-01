@@ -147,10 +147,17 @@ class MultiTaskDispatchEnv(gym.Env):
                 )
                 rewards[mask] = rewards_
         return rewards
+    
+    def selected_tasks(self, task_id):
+        if task_id is not None:
+            task_idx = self._name2idx[task_id]
+            task = self.tasks[task_idx]
+            return [task]
+        return self.tasks   
 
     # опциональные прокси
-    def set_curriculum_stage(self, stage: int):
-        for t in self.tasks:
+    def set_curriculum_stage(self, stage: int, task_id=None):
+        for t in self.selected_tasks(task_id):
             if hasattr(t, "set_curriculum_stage"):
                 t.set_curriculum_stage(stage)
 
