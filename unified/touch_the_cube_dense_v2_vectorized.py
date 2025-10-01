@@ -56,6 +56,7 @@ from typing import Any, Dict
 from mujoco_common import *
 
 from touch_cube_3dof import *
+from callbacks import *
 
 
 from penalties import PBRS
@@ -352,6 +353,7 @@ class TouchCubeHER_Shaped(gym.Env):
             self.thresh_enter, self.thresh_exit, self.success_hold = 0.075, 0.090, 5
             self.w_top, self.elbow_margin = 1.1, 0.05
             self.action_smooth, self.action_scale_mul = 0.85, 1.0
+            #print("touch curriculum 1")
         else:  # s >= 2
             self.thresh_enter, self.thresh_exit, self.success_hold = 0.065, 0.075, 7
             self.w_top, self.elbow_margin = 1.6, 0.07
@@ -448,7 +450,7 @@ from model_viewer import *
 
 
 # ======================== ТРЕНИРОВКА / ДЕМО ========================
-def train_sac_her(args, wrapper_fn=None):
+def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
     env = make_vec_env_train(args, wrapper_fn=wrapper_fn)
 
     # HER-буфер: можно сэмплировать только после конца 1-го эпизода → задержим старт
@@ -486,10 +488,12 @@ def train_sac_her(args, wrapper_fn=None):
     print(f"[train] n_envs={args.n_envs}, max_ep_len={max_ep_len}, "
           f"learning_starts={learning_starts}, train_freq={train_freq}, gradient_steps={gradient_steps}")
 
-    # Колбэки: куррикулам + метрика + (опц.) периодический viewer + EvalCallback
-    boundaries = [int(x) for x in args.curr_boundaries.split(",")] if args.curr_boundaries else [100_000, 200_000]
+    if curriculum_callback is None:
+        # Колбэки: куррикулам + метрика + (опц.) периодический viewer + EvalCallback
+        boundaries = [int(x) for x in args.curr_boundaries.split(",")] if args.curr_boundaries else [100_000, 200_000]
+        curriculum_callback = CurriculumCallback(boundaries=boundaries)
     callback_list: List[BaseCallback] = [
-        CurriculumCallback(boundaries=boundaries),
+        curriculum_callback,
         SuccessMetricsCallback(window=args.stats_window_size),
         MultiTaskSuccessCallback(window=args.stats_window_size, print_every=100),
     ]

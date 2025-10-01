@@ -414,8 +414,8 @@ def main():
     if args.train_steps > 0:
 
         curriculum = TaskRoutedCallback({
-            "touch": AdaptiveCurriculumCallback(threshold=0.8),
-            "lift": AdaptiveCurriculumCallback()
+            "touch": AdaptiveCurriculumCallback(window=50, threshold=0.1, cooldown_episodes=50, max_stage=2),
+            #"lift": AdaptiveCurriculumCallback()
         })        
 
         train_sac_her(args, curriculum_callback=curriculum)   # используем реализацию из базового файла
