@@ -21,6 +21,7 @@ import argparse
 from dataclasses import dataclass
 from typing import Any, Dict
 import mujoco
+import numpy as np
 
 # ======================== Curriculum Callback ========================
 class CurriculumCallback(BaseCallback):
@@ -187,7 +188,7 @@ class AdaptiveCurriculumCallback(BaseCallback):
         #     env = self.training_env
         #     if hasattr(env, "set_curriculum_stage"):
         #         env.set_curriculum_stage(new_stage)
-        # self._stage = new_stage
+        self._stage = new_stage
         self.training_env.env_method("set_curriculum_stage", new_stage, **task_kwargs)
         self._since = 0
         if self.verbose:
@@ -243,6 +244,10 @@ from typing import Dict, Optional, List
 from collections import defaultdict
 from stable_baselines3.common.callbacks import BaseCallback
 
+
+
+
+
 class TaskRoutedCallback(BaseCallback):
     """
     Роутит события по info['task'] в заданные колбэки.
@@ -262,10 +267,12 @@ class TaskRoutedCallback(BaseCallback):
         task_callbacks: Dict[str, BaseCallback],
         default_callback: Optional[BaseCallback] = None,
         verbose: int = 0,
+        only_dones = False
     ):
         super().__init__(verbose)
         self.task_callbacks = dict(task_callbacks)
         self.default_callback = default_callback
+        self.only_dones = only_dones
 
 
     # корректная инициализация детей
@@ -315,8 +322,10 @@ class TaskRoutedCallback(BaseCallback):
         per_task_step = defaultdict(lambda: {"infos": [], "dones": []})
         for i, info in enumerate(infos):
             task = str((info or {}).get("task", ""))
-            per_task_step[task]["infos"].append(info)
-            per_task_step[task]["dones"].append(bool(dones[i]) if isinstance(dones, (list, tuple)) else bool(dones))
+            done = bool(dones[i]) if isinstance(dones, (list, tuple, np.ndarray)) else bool(dones)
+            if (not self.only_dones) or done:
+                per_task_step[task]["infos"].append(info)
+                per_task_step[task]["dones"].append(done)
 
         result = True
         for task, pack in per_task_step.items():
