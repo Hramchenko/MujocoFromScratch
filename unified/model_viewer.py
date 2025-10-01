@@ -81,7 +81,7 @@ class PeriodicViewerCallback(BaseCallback):
                         lines += [
                             "",
                             f"hold_streak: {info.get('hold_streak', 0)}",
-                            f"pinch/geoOK: {int(info.get('pinch', False))}/{int(info.get('geo_ok', False))}",
+                            f"pinch/geoOK: {(info.get('pinch', False))}/{(info.get('geo_ok', False))}",
                             f"terminated:  {int(info.get('term_success', False) or info.get('term_base', False))}",
                             f"truncated:   {int(info.get('truncated', False))}",
                         ]

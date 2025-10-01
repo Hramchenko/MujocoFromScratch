@@ -49,96 +49,204 @@ register_task("touch", _build_touch, [1, 0])
 
 
 
-# ========= Pick & Hold (lift) — HER-совместимая обёртка поверх TouchCubeHER_Shaped =========
+# ========= Pick & Hold (lift) — HER-совместимая обёртка поверх TouchCubeHER_Shaped c куррикулумом =========
 class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
     """
-    Цель: захватить кубик (pinch) и поднять выше порога z_target, удержать N шагов.
-    Интерфейс GoalEnv как у родителя: achieved=eef_xyz, desired=cube_xyz (оба в ABS координатах).
-    Высота-цель передаётся через info['z_target'] (HER: copy_info_dict=True обязательно).
+    Фазы (подцели):
+      0: reach_far   — ||eef - cube|| < d_far
+      1: reach_close — ||eef - cube|| < d_close
+      2: pinch       — обе створки касаются куба
+      3: lift        — cube_z >= z_target и (опц.) pinch, удержать hold_steps
+
+    Куррикулам: set_curriculum_stage(s) выбирает, какая фаза считается «успехом эпизода».
     """
 
     def __init__(self, base_env: TouchCube3DOF, *,
-                 lift_h: float = 0.05,          # добавка к стартовой высоте куба
-                 hold_steps: int = 5,           # сколько шагов держать выше порога
-                 pinch_required: bool = True,   # требовать «щипок» двух пальцев
-                 w_lift: float = 1.0,           # PBRS-добавка за прирост высоты куба
+                 lift_h: float = 0.05,
+                 hold_steps: int = 6,
+                 pinch_required: bool = True,
+                 w_lift: float = 1.0,
+                 # бонусы за прохождение фаз (разово при первом достижении)
+                 bonus_reach_far: float = 0.2,
+                 bonus_reach_close: float = 0.4,
+                 bonus_pinch: float = 0.6,
                  **kw):
         super().__init__(base_env=base_env, **kw)
         self.lift_h = float(lift_h)
-        self.hold_steps = int(hold_steps)
+        self.hold_steps_default = int(hold_steps)
         self.pinch_required = bool(pinch_required)
         self.w_lift = float(w_lift)
 
-        # внутреннее состояние эпизода
+        self.bonus_reach_far = float(bonus_reach_far)
+        self.bonus_reach_close = float(bonus_reach_close)
+        self.bonus_pinch = float(bonus_pinch)
+
+        # пороги фаз (могут меняться в set_curriculum_stage)
+        self.d_far = 0.12
+        self.d_close = 0.06
+        self.hold_steps = self.hold_steps_default
+
+        # состояние эпизода
         self._z_target = None
-        self._hold_streak = 0
-        self._ever_success = False  # факт достижения условия в эпизоде
+        self._lift_hold_streak = 0
+        self._phase_seen = {0: False, 1: False, 2: False, 3: False}  # для «разовых» бонусов
+        self._ever_success = False
 
-        # NB: пространства те же, что у родителя (совместимость с MultiTaskDispatchEnv)
+        # какая фаза сейчас является «целью успеха эпизода» (куррикулам)
+        self.target_phase = 0
 
-    # --- переопределяем reset: задаём цель по высоте на эпизод ---
+    # ---------- helpers ----------
+    def _eef(self):   return self.base._eef_pos()
+    def _cube(self):  return self.base._cube_pos()
+    def _elbow_z(self): return float(self.base.data.xpos[self.elbow_bid][2])
+
+    def _distance_abs(self) -> float:
+        return float(np.linalg.norm(self._cube() - self._eef()))
+
+    def _pinch(self) -> bool:
+        return bool(self.base._pinch_both_fingers_on_cube()) if self.base.has_gripper else False
+
+    # ---------- curriculum API ----------
+    def set_curriculum_stage(self, stage: int):
+        """
+        s=0 → успех=reach_far; s=1 → reach_close; s=2 → pinch; s>=3 → lift.
+        Также подстраивает пороги/удержание/плавность действия.
+        """
+        s = int(stage)
+        self.stage = s
+        if s <= 0:
+            self.target_phase = 0
+            self.d_far, self.d_close = 0.14, 0.08
+            self.hold_steps = max(3, self.hold_steps_default - 2)
+            self.action_smooth, self.action_scale_mul = 0.92, 1.1
+        elif s == 1:
+            self.target_phase = 1
+            self.d_far, self.d_close = 0.12, 0.065
+            self.hold_steps = max(5, self.hold_steps_default - 1)
+            self.action_smooth, self.action_scale_mul = 0.88, 1.0
+        elif s == 2:
+            self.target_phase = 2
+            self.d_far, self.d_close = 0.10, 0.055
+            self.hold_steps = max(6, self.hold_steps_default)
+            self.action_smooth, self.action_scale_mul = 0.86, 0.95
+        else:  # s >= 3
+            self.target_phase = 3
+            self.d_far, self.d_close = 0.10, 0.050
+            self.hold_steps = max(7, self.hold_steps_default + 1)
+            self.action_smooth, self.action_scale_mul = 0.85, 0.90
+
+    # ---------- reset ----------
     def reset(self, *, seed=None, options=None):
-        obs, info = super().reset(seed=seed, options=options)  # это же переспаунит куб
+        # переспаун через родителя (он спаунит куб и считает PBRS)
+        obs, info = super().reset(seed=seed, options=options)
         cube_z = float(self.base._cube_pos()[2])
         self._z_target = cube_z + self.lift_h
-        self._hold_streak = 0
+
+        self._lift_hold_streak = 0
+        self._phase_seen = {0: False, 1: False, 2: False, 3: False}
         self._ever_success = False
-        # отдаём в info для логов/вьюера/и HER (copy_info_dict=True)
-        if isinstance(info, dict):
-            info = dict(info)
-            info["z_target"] = float(self._z_target)
-        else:
-            info = {"z_target": float(self._z_target)}
+
+        # прокинем в info цели лифта — важно для HER (copy_info_dict=True при создании буфера)
+        info = dict(info) if isinstance(info, dict) else {}
+        info["z_target"] = float(self._z_target)
+        info["target_phase"] = int(self.target_phase)
         return obs, info
 
-    # --- батчевый reward для HER (использует PBRS родителя + высотную добавку) ---
+    # ---------- фазовая логика успеха ----------
+    def _phase_flags(self, dist: float, pinch: bool, cube_z: float) -> dict:
+        return {
+            0: (dist < self.d_far),
+            1: (dist < self.d_close),
+            2: bool(pinch),
+            3: (cube_z >= float(self._z_target)) and (pinch or not self.pinch_required),
+        }
+
+    def _sparse_for_target_phase(self, flags: dict) -> float:
+        """0 если достигнута целевая фаза (по куррикулуму), иначе -1."""
+        return 0.0 if flags.get(self.target_phase, False) else -1.0
+
+    # ---------- reward (батчевый для HER) ----------
     def compute_reward(self, achieved, desired, info_list):
-        # 1) PBRS как у родителя (тот же φ и «goal-independent» слагаемые из info)
-        F = make_dict_of_arrays(info_list, ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
-                                            "other_penalty", "cube_z", "cube_z_prev", "z_target", "pinch"])
-        d_abs = np.linalg.norm(achieved - desired, axis=-1)
+        """
+        PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
+        Для батча используем target_phase из info['target_phase'] (если нет — берём self.target_phase).
+        """
+        F = make_dict_of_arrays(
+            info_list,
+            ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
+             "other_penalty", "cube_z", "cube_z_prev", "z_target",
+             "pinch", "target_phase"]
+        )
 
-        # успех по lift: (pinch или не обязателен) и cube_z >= z_target
-        pinch = F["pinch"].astype(bool)
-        z_ok = F["cube_z"] >= F["z_target"]
-        lift_ok = (pinch | (~self.pinch_required)) & z_ok
-        sparse = np.where(lift_ok, 0.0, -1.0).astype(np.float32)
-
-        # PBRS-потенциал (как у TouchCubeHER_Shaped)
+        # PBRS (как в TouchCubeHER_Shaped)
         phi_prev = self.pbrs.phi(desired, F["eef_prev"], F["elbow_z_prev"])
         phi_next = self.pbrs.phi(desired, F["eef"],     F["elbow_z"])
-        shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)  # (B,1) -> суммируем ниже
+        shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)[:, 0]  # (B,)
 
-        # дополнительный «лифт»-терм: рост высоты куба
-        dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)
-        lift_term = self.w_lift * dcz  # (B,)
-        other = F["other_penalty"]
-        if (lift_term.shape[1] != 1) or (other.shape[1] != 1) or (shaped.shape[1] != 1) or (lift_ok.shape[1] != 1):
-            raise Exception()
-        total = (sparse + shaped + lift_term + other)[:, 0]
-        if total.ndim != 1:
-            raise Exception
+        # лифтовый терм
+        dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)[:, 0]        # (B,)
+        lift_term = self.w_lift * dcz
+
+        other = F["other_penalty"][:, 0]
+
+        # sparse по целевой фазе
+        pinch = F["pinch"][:, 0].astype(bool)
+        z_ok  = (F["cube_z"][:, 0] >= F["z_target"][:, 0])
+        # оценим дистанцию из achieved/desired (абсолютные eef/cube как у родителя)
+        d_abs = np.linalg.norm(achieved - desired, axis=-1)
+
+        # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
+        # Но нам нужна именно sparse для target_phase -> вычислим поэлементно:
+        target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.target_phase)
+        sparse_vec = np.full_like(d_abs, -1.0, dtype=np.float32)
+        # векторные условия
+        reach_far   = (d_abs < self.d_far)
+        reach_close = (d_abs < self.d_close)
+        lift_ok     = z_ok & (pinch | (not self.pinch_required))
+
+        sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 2, np.where(pinch,       0.0, -1.0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec >= 3, np.where(lift_ok,     0.0, -1.0), sparse_vec)
+
+        total = sparse_vec + shaped + lift_term + other
         return total.astype(np.float32)
 
-    # --- step: почти как у родителя, но успех по lift ---
+    # ---------- step ----------
     def step(self, action):
         a = np.asarray(action, dtype=np.float64) * self.action_scale_mul
         if self.action_smooth < 1.0:
             beta = float(self.action_smooth)
             a = (1.0 - beta) * self._a_prev + beta * a
 
-        # пред-снимки
+        # снимки до шага (для PBRS/Δ)
         eef_prev, elbow_z_prev = self._eef(), self._elbow_z()
         cube_z_prev = float(self.base._cube_pos()[2])
 
-        # шаг базовой физики
+        # шаг физики базовой среды
         obs_vec, _r_base, term_base, trunc, info_base = self.base.step(a)
         eef, elbow_z = self._eef(), self._elbow_z()
         cube_z = float(self.base._cube_pos()[2])
-        pinch = bool(self.base._pinch_both_fingers_on_cube()) if self.base.has_gripper else False
+        pinch = self._pinch()
+        dist = float(np.linalg.norm(self._cube() - self._eef()))
 
-        # составляем info для reward (HER будет копировать это в буфер)
-        other_penalty = self._compose_other_penalty(a, info_base)  # как у родителя, вынесем ниже
+        # фазы сейчас
+        flags = self._phase_flags(dist=dist, pinch=pinch, cube_z=cube_z)
+
+        # разовые бонусы при первом достижении подцели
+        bonus = 0.0
+        if (not self._phase_seen[0]) and flags[0]:
+            self._phase_seen[0] = True
+            bonus += self.bonus_reach_far
+        if (not self._phase_seen[1]) and flags[1]:
+            self._phase_seen[1] = True
+            bonus += self.bonus_reach_close
+        if (not self._phase_seen[2]) and flags[2]:
+            self._phase_seen[2] = True
+            bonus += self.bonus_pinch
+
+        # prepare info for batched compute_reward
+        other_penalty = self._compose_other_penalty(a, info_base)
         info_reward = {
             "eef_prev": eef_prev.copy(),
             "elbow_z_prev": np.array([elbow_z_prev], dtype=np.float32),
@@ -149,46 +257,56 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             "cube_z_prev": np.array([cube_z_prev], dtype=np.float32),
             "z_target": np.array([float(self._z_target)], dtype=np.float32),
             "pinch": np.array([1.0 if pinch else 0.0], dtype=np.float32),
+            "target_phase": np.array([int(self.target_phase)], dtype=np.int32),
         }
 
-        # считаем sparse+PBRS+lift доп. через наш compute_reward
         reward_core = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward]).item()
 
-        # goal-независимые штрафы, которые остаются вне compute_reward (как в родителе)
+        # goal-независимые штрафы (как у родителя)
         push_pen = (self.w_push_contact * float(info_base.get("bad_touch", False))
                     + self.w_push_disp  * float(info_base.get("cube_disp", 0.0))
                     + self.w_push_vel   * float(info_base.get("cube_speed", 0.0)))
         floor_pen = self.lambda_floor * (self.base.floor_penalty if info_base.get("touch_floor", False) else 0.0)
         time_pen  = self.time_penalty_scale * float(self.base.time_penalty)
-        r = reward_core - (push_pen + floor_pen + time_pen)
 
-        # логика удержания успеха
-        lift_ok = (pinch if self.pinch_required else True) and (cube_z >= float(self._z_target))
-        if lift_ok:
-            self._hold_streak += 1
+        r = reward_core + bonus - (push_pen + floor_pen + time_pen)
+
+        # успех по текущей целевой фазе (куррикулам)
+        if self.target_phase == 3:
+            lift_ok = flags[3]
+            self._lift_hold_streak = self._lift_hold_streak + 1 if lift_ok else 0
+            term_success = (self._lift_hold_streak >= self.hold_steps)
         else:
-            self._hold_streak = 0
-        term_success = (self._hold_streak >= self.hold_steps)
+            term_success = flags[self.target_phase]
+
         if term_success:
             self._ever_success = True
 
-        # финализация
+        # завершение
         self._a_prev = a
         term = bool(term_success or (term_base and not self.ignore_base_termination))
 
+        # info для логов/HER
         info = dict(info_base)
-        info["z_target"] = float(self._z_target)
-        info["pinch"] = pinch
-        info["cube_z"] = cube_z
+        info.update(info_reward)
+        #info["z_target"] = [float(self._z_target)]
+        #info["pinch"] = [bool(pinch)]
+        info["lift/hold_streak"] = int(self._lift_hold_streak)
+        info["lift/flags"] = {
+            "reach_far":   bool(flags[0]),
+            "reach_close": bool(flags[1]),
+            "pinch":       bool(flags[2]),
+            "lift":        bool(flags[3]),
+        }
+        info["lift/target_phase"] = int(self.target_phase)
         info["rew_parts"] = {
             "total": float(r),
-            "sparse+shaping+lift": float(reward_core),
-            # NB: «other_penalty» уже внутри reward_core (как и у родителя)
+            "core(PBRS+lift+other+sparse)": float(reward_core),
+            "bonus_phase": float(bonus),
             "push": -float(push_pen),
             "floor": -float(floor_pen),
             "time": -float(time_pen),
         }
-        info |= info_reward  # чтобы HER видел поля
         info["term_success"] = bool(term_success)
         info["term_base"] = bool(term_base)
         info["truncated"] = bool(trunc)
@@ -197,12 +315,11 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if done_now:
             info["is_success"] = 1.0 if self._ever_success else 0.0
         else:
-            if "is_success" in info:
-                del info["is_success"]
+            info.pop("is_success", None)
 
         return self._pack(obs_vec), float(r), term, trunc, info
 
-    # --- утилита: «другие штрафы», как у родителя ---
+    # --- как у родителя: «другие» штрафы (без floor/push/time) ---
     def _compose_other_penalty(self, a: np.ndarray, info_base: dict) -> float:
         act_pen  = self.act_l2 * float(np.square(a).sum())
         rate_pen = self.act_rate_l2 * float(np.square(a - self._a_prev).sum())
@@ -213,8 +330,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             q = self.base.data.qpos[:3].copy()
             limit_pen = self.lambda_limit * float(np.sum(
                 self.base._hinge_penalty(q, self.base.jnt_ranges, width=self.limit_width)))
-        # NB: floor/push/time остаются вне other_penalty — как и у TouchCubeHER_Shaped
         return - act_pen - rate_pen - (posture_pen + energy_pen + limit_pen)
+
 
 # --- билдер для pick&hold ---
 def build_pick_and_hold(base_env: TouchCube3DOF, args, train_mode: bool) -> gym.Env:
@@ -407,16 +524,19 @@ def build_argparser_multitask():
 def main():
 
     import shlex
-    cmd_string = """ --n-envs 1 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --tasks touch,lift --task-probs 0.6,0.4"""
+    #cmd_string = """ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --tasks touch,lift --task-probs 0.6,0.4"""
+
+    cmd_string = """ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --tasks lift """
+
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
 
     # args = build_argparser_multitask().parse_args()
     if args.train_steps > 0:
 
         curriculum = TaskRoutedCallback({
-            "touch": AdaptiveCurriculumCallback(window=50, threshold=0.1, cooldown_episodes=50, max_stage=2),
-            #"lift": AdaptiveCurriculumCallback()
-        })        
+            "touch": AdaptiveCurriculumCallback(window=30, threshold=0.75, cooldown_episodes=30, max_stage=2),
+            "lift": AdaptiveCurriculumCallback(window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, verbose=1)
+        }, only_dones=True)        
 
         train_sac_her(args, curriculum_callback=curriculum)   # используем реализацию из базового файла
     if args.demo_episodes > 0:
