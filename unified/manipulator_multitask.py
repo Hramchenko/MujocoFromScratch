@@ -370,43 +370,6 @@ def build_pick_and_hold(args, train_mode: bool) -> gym.Env:
 register_task("lift", build_pick_and_hold, [0, 1])  # если touch = [1,0], то lift = [0,1]
 
 
-# def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
-#     """Если --tasks пусто → поведение как раньше (одна touch); иначе — MultiTaskDispatchEnv."""
-#     if not getattr(args, "tasks", ""):
-#         base = build_base(args)
-#         wrap = wrapper_fn or make_task_wrapper
-#         env = wrap(base, args, train_mode)
-#         if not hasattr(env, "task_name"):
-#             raise Exception()
-#         return env
-#     return make_multitask_dispatch_env(args, build_base, train_mode)
-
-
-
-# # =========================
-# # Переопределяем фабрики векторных сред из базового скрипта
-# # =========================
-# def _make_single_env(args, seed_offset: int, train_mode: bool, wrapper_fn=None):
-#     def _thunk():
-#         env = make_tasks_or_dispatch(args, train_mode=train_mode, wrapper_fn=wrapper_fn)
-        
-#         # wrap = wrapper_fn or make_task_wrapper
-#         # env = wrap(env, args, train_mode)
-#         env.set_curriculum_stage(0)
-#         if args.seed is not None:
-#             env.reset(seed=args.seed + seed_offset)
-#         return env
-#     return _thunk
-
-# def make_vec_env_train(args, wrapper_fn=None):
-#     thunks = [_make_single_env(args, i, train_mode=True, wrapper_fn=wrapper_fn) for i in range(args.n_envs)]
-#     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
-#     if args.normalize:
-#         venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
-#     venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
-#     return venv
-
-
 
 
 

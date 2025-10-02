@@ -198,19 +198,10 @@ class TouchCubeHER_Shaped(gym.Env):
     def _errvec(self): return (self._cube() - self._eef()).astype(np.float32)
     def _elbow_z(self): return float(self.base.data.xpos[self.elbow_bid][2])
 
-
-    
-    
-
-
     def _pack(self, obs_vec):
         ag = self._eef().astype(np.float32)   # achieved = абсолютная позиция эффектора
         dg = self._cube().astype(np.float32)  # desired  = абсолютная позиция куба
         return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
-
-
-
-
 
     def reset(self, *, seed=None, options=None):
         if self.stage > 0:
@@ -378,11 +369,6 @@ def build_base(args) -> TouchCube3DOF:
 # внутри touch_the_cube_wgripper_max_bad.py
 def _make_single_env(args, env_builder, seed_offset: int, train_mode: bool):
     def _thunk():
-        # base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum)
-        # if args.base_substeps > 0:
-        #     base.substeps = int(args.base_substeps)
-        # if args.inner_action_scale_mul != 1.0:
-        #     base.action_scale = np.asarray(base.action_scale, dtype=float) * float(args.inner_action_scale_mul)
         env = env_builder(args, train_mode)
         env.set_curriculum_stage(0)
         if args.seed is not None:
@@ -456,51 +442,6 @@ def make_env_demo(args, env_builder, clone_from=None):
 
     # 4) Без нормализации — одиночный Monitor
     return Monitor(env, info_keywords=("is_success", "distance", "task"))
-
-
-
-# def make_env_demo(args, clone_from=None, wrapper_fn=None):
-#     # Собираем "сырой" одиночный env без Monitor (монитор повесим ниже по веткам)
-#     env = _make_single_env(args, seed_offset=0, train_mode=False, wrapper_fn=wrapper_fn)()
-
-#     if args.normalize:
-#         # Для VecNormalize нужен VecEnv → оборачиваем в DummyVecEnv
-#         venv = DummyVecEnv([lambda: env])
-
-#         # 1) Клонируем статистики нормализации из тренировочного VecNormalize, если передали
-#         if clone_from is not None:
-#             venv = clone_vecnorm_stats(clone_from, venv)
-#             venv.training = False
-#             venv.norm_reward = False
-
-#         # 2) Иначе пробуем загрузить сохранённые статы
-#         elif os.path.exists(args.vecnorm_path):
-#             venv = VecNormalize.load(args.vecnorm_path, venv)
-#             # freeze stats при инференсе/демо (см. доку SB3)
-#             venv.training = False
-#             venv.norm_reward = False
-#             # если это Dict-obs: нормализуем только те ключи, для которых есть статы
-#             if isinstance(venv.obs_rms, dict):
-#                 venv.norm_obs_keys = (
-#                     ["observation"] if "observation" in venv.obs_rms else list(venv.obs_rms.keys())
-#                 )
-
-#         # 3) Если нет ни clone_from, ни сохранённых статов — создаём пустую нормализацию (frozen)
-#         else:
-#             venv = VecNormalize(
-#                 venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
-#                 norm_obs_keys=["observation"]  # Dict-obs best practice
-#             )
-#             venv.training = False
-#             venv.norm_reward = False
-
-#         # Векторный монитор для VecEnv (без внутреннего Monitor, чтобы не ловить warning)
-#         venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
-#         return venv
-
-#     # Без нормализации — обычный одиночный Monitor
-#     return Monitor(env, info_keywords=("is_success", "distance"))
-
 
 
 
