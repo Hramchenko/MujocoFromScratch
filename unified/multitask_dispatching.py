@@ -156,10 +156,21 @@ class MultiTaskDispatchEnv(gym.Env):
         return self.tasks   
 
     # опциональные прокси
-    def set_curriculum_stage(self, stage: int, task_id=None):
+    def set_curriculum_stage(self, stage, task_id=None):
+        if isinstance(stage, Dict):
+            for task_id in stage:
+                task_idx = self._name2idx[task_id]
+                task = self.tasks[task_idx]
+                task.set_curriculum_stage(stage)
+            return                
         for t in self.selected_tasks(task_id):
-            if hasattr(t, "set_curriculum_stage"):
-                t.set_curriculum_stage(stage)
+            t.set_curriculum_stage(stage)
+
+    def get_curriculum_stage(self):
+        result = {}
+        for t_name, t in zip(self.task_names, self.tasks):
+            result[t_name] = t.get_curriculum_stage()
+        return result
 
     def render(self, *a, **k):
         if hasattr(self._active, "render"):
