@@ -367,84 +367,139 @@ class TouchCubeHER_Shaped(gym.Env):
     def get_curriculum_stage(self):
         return self.stage
 
-
+def build_base(args) -> TouchCube3DOF:
+    base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum)
+    if args.base_substeps > 0:
+        base.substeps = int(args.base_substeps)
+    if args.inner_action_scale_mul != 1.0:
+        base.action_scale = np.asarray(base.action_scale, dtype=float) * float(args.inner_action_scale_mul)
+    return base
 
 # внутри touch_the_cube_wgripper_max_bad.py
-def _make_single_env(args, seed_offset: int, train_mode: bool, wrapper_fn=None):
+def _make_single_env(args, env_builder, seed_offset: int, train_mode: bool):
     def _thunk():
-        base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum)
-        if args.base_substeps > 0:
-            base.substeps = int(args.base_substeps)
-        if args.inner_action_scale_mul != 1.0:
-            base.action_scale = np.asarray(base.action_scale, dtype=float) * float(args.inner_action_scale_mul)
-
-        wrap = wrapper_fn or make_task_wrapper
-        env = wrap(base, args, train_mode)
+        # base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum)
+        # if args.base_substeps > 0:
+        #     base.substeps = int(args.base_substeps)
+        # if args.inner_action_scale_mul != 1.0:
+        #     base.action_scale = np.asarray(base.action_scale, dtype=float) * float(args.inner_action_scale_mul)
+        env = env_builder(args, train_mode)
         env.set_curriculum_stage(0)
-
         if args.seed is not None:
             env.reset(seed=args.seed + seed_offset)
         return env
     return _thunk
 
 
-def make_vec_env_train(args, wrapper_fn=None):
-    thunks = [_make_single_env(args, i, train_mode=True, wrapper_fn=wrapper_fn) for i in range(args.n_envs)]
+def make_vec_env_train(args, env_builder, vec_monitor_keywords):
+    thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
     if args.normalize:
         venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
-    venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
+    venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
     return venv
 
 
 import os
 
 
+def make_env_demo(args, env_builder, clone_from=None):
+    """
+    Собирает одиночную env для демо/вьюера.
+    - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
+    - Если включена нормализация: оборачиваем в DummyVecEnv -> VecNormalize (clone/load/new, freeze stats) -> VecMonitor.
+    - Иначе: обычный Monitor.
+    """
+    # 1) Создаём "сырую" среду (без VecNormalize/Monitor)
+    env = _make_single_env(args, env_builder, seed_offset=0, train_mode=False)()
 
+    # 2) Если это MultiTaskDispatchEnv и пользователь задал конкретную задачу для показа — фиксируем её
+    pv_task = getattr(args, "pv_task", "")
+    try:
+        # импорт здесь, чтобы функция не зависела жёстко от порядка импорта модулей
+        from multitask_dispatching import MultiTaskDispatchEnv  # или оттуда, где объявлен класс
+    except Exception:
+        MultiTaskDispatchEnv = None  # fallback: просто пропустим фиксацию
 
+    if pv_task and MultiTaskDispatchEnv is not None and isinstance(env, MultiTaskDispatchEnv):
+        env.set_view_task(pv_task)  # теперь reset/step будут всегда этой задачи, и .base станет доступен для viewer
 
-
-def make_env_demo(args, clone_from=None, wrapper_fn=None):
-    # Собираем "сырой" одиночный env без Monitor (монитор повесим ниже по веткам)
-    env = _make_single_env(args, seed_offset=0, train_mode=False, wrapper_fn=wrapper_fn)()
-
+    # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
-        # Для VecNormalize нужен VecEnv → оборачиваем в DummyVecEnv
         venv = DummyVecEnv([lambda: env])
 
-        # 1) Клонируем статистики нормализации из тренировочного VecNormalize, если передали
         if clone_from is not None:
+            # Клонируем статы нормализации из тренировочной среды
             venv = clone_vecnorm_stats(clone_from, venv)
             venv.training = False
             venv.norm_reward = False
 
-        # 2) Иначе пробуем загрузить сохранённые статы
         elif os.path.exists(args.vecnorm_path):
+            # Грузим сохранённые статы
             venv = VecNormalize.load(args.vecnorm_path, venv)
-            # freeze stats при инференсе/демо (см. доку SB3)
             venv.training = False
             venv.norm_reward = False
-            # если это Dict-obs: нормализуем только те ключи, для которых есть статы
+            # Для Dict-obs нормализуем только те ключи, для которых есть статы
             if isinstance(venv.obs_rms, dict):
-                venv.norm_obs_keys = (
-                    ["observation"] if "observation" in venv.obs_rms else list(venv.obs_rms.keys())
-                )
-
-        # 3) Если нет ни clone_from, ни сохранённых статов — создаём пустую нормализацию (frozen)
+                venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms
+                                      else list(venv.obs_rms.keys()))
         else:
-            venv = VecNormalize(
-                venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
-                norm_obs_keys=["observation"]  # Dict-obs best practice
-            )
+            # Пустая (замороженная) нормализация
+            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
+                                norm_obs_keys=["observation"])
             venv.training = False
             venv.norm_reward = False
 
-        # Векторный монитор для VecEnv (без внутреннего Monitor, чтобы не ловить warning)
-        venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
+        # Логируем полезные поля из info (task нужен для per-task success_rate)
+        venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
         return venv
 
-    # Без нормализации — обычный одиночный Monitor
-    return Monitor(env, info_keywords=("is_success", "distance"))
+    # 4) Без нормализации — одиночный Monitor
+    return Monitor(env, info_keywords=("is_success", "distance", "task"))
+
+
+
+# def make_env_demo(args, clone_from=None, wrapper_fn=None):
+#     # Собираем "сырой" одиночный env без Monitor (монитор повесим ниже по веткам)
+#     env = _make_single_env(args, seed_offset=0, train_mode=False, wrapper_fn=wrapper_fn)()
+
+#     if args.normalize:
+#         # Для VecNormalize нужен VecEnv → оборачиваем в DummyVecEnv
+#         venv = DummyVecEnv([lambda: env])
+
+#         # 1) Клонируем статистики нормализации из тренировочного VecNormalize, если передали
+#         if clone_from is not None:
+#             venv = clone_vecnorm_stats(clone_from, venv)
+#             venv.training = False
+#             venv.norm_reward = False
+
+#         # 2) Иначе пробуем загрузить сохранённые статы
+#         elif os.path.exists(args.vecnorm_path):
+#             venv = VecNormalize.load(args.vecnorm_path, venv)
+#             # freeze stats при инференсе/демо (см. доку SB3)
+#             venv.training = False
+#             venv.norm_reward = False
+#             # если это Dict-obs: нормализуем только те ключи, для которых есть статы
+#             if isinstance(venv.obs_rms, dict):
+#                 venv.norm_obs_keys = (
+#                     ["observation"] if "observation" in venv.obs_rms else list(venv.obs_rms.keys())
+#                 )
+
+#         # 3) Если нет ни clone_from, ни сохранённых статов — создаём пустую нормализацию (frozen)
+#         else:
+#             venv = VecNormalize(
+#                 venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
+#                 norm_obs_keys=["observation"]  # Dict-obs best practice
+#             )
+#             venv.training = False
+#             venv.norm_reward = False
+
+#         # Векторный монитор для VecEnv (без внутреннего Monitor, чтобы не ловить warning)
+#         venv = VecMonitor(venv, info_keywords=("is_success", "distance"))
+#         return venv
+
+#     # Без нормализации — обычный одиночный Monitor
+#     return Monitor(env, info_keywords=("is_success", "distance"))
 
 
 
@@ -458,10 +513,10 @@ from model_viewer import *
 
 
 # ======================== ТРЕНИРОВКА / ДЕМО ========================
-def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
+def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywords=None):
     
 
-    env = make_vec_env_train(args, wrapper_fn=wrapper_fn)
+    env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords)
 
     # 2) если резюмируем — подхватим последний чекпойнт
     ckpt_path = args.ckpt_path or ( _latest_ckpt(args.ckpt_dir) if args.resume else "" )
@@ -537,7 +592,7 @@ def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
     # Периодический viewer
     
     def _single_env_factory_for_viewer(train_mode=False):
-        return _make_single_env(args, seed_offset=12345, train_mode=train_mode, wrapper_fn=wrapper_fn)
+        return _make_single_env(args, env_builder, seed_offset=12345, train_mode=train_mode)
 
     if args.pv_enabled:
         pv_cb = PeriodicViewerCallback(
@@ -566,7 +621,7 @@ def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
     #eval_env = make_env_demo(args)
 
     vecnorm_ref = find_vecnormalize(env)
-    eval_env = make_env_demo(args, clone_from=vecnorm_ref, wrapper_fn=wrapper_fn)
+    eval_env = make_env_demo(args, env_builder, clone_from=vecnorm_ref)
     eval_cb = EvalCallback(
         eval_env=eval_env,
         n_eval_episodes=10,
@@ -595,8 +650,8 @@ def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
         print(f"[train] saved replay buffer: {rb_path}")
 
 
-def demo_sac_her(args, wrapper_fn=None):
-    env = make_env_demo(args, wrapper_fn=wrapper_fn)
+def demo_sac_her(args, env_builder,):
+    env = make_env_demo(args, env_builder)
     model = SAC.load(args.model_path, env=env)  # для HER грузим с env
 
     # корректное извлечение базовой среды для viewer
@@ -745,15 +800,16 @@ def main():
     #args = build_argparser().parse_args(shlex.split(cmd_string))
 
     args = build_argparser().parse_args()
-
+    env_builder = make_task_wrapper
     if args.train_steps > 0:
-        train_sac_her(args)
+        train_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
     if args.demo_episodes > 0:
-        demo_sac_her(args)
+        demo_sac_her(args, env_builder=env_builder)
 
 
 # ---------- дефолтная фабрика обёртки задачи (оставляет прежнее поведение) ----------
-def make_task_wrapper(base_env: TouchCube3DOF, args, train_mode: bool):
+def make_task_wrapper(args, train_mode: bool):
+    base_env = build_base(args)
     return TouchCubeHER_Shaped(
         base_env=base_env,
         her_success_thresh=args.thresh,

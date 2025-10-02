@@ -370,3 +370,117 @@ class SequentialCallback(BaseCallback):
             if cb._on_step() is False:
                 return False
         return True
+
+import os
+import json
+
+class CheckpointEverythingCallback(BaseCallback):
+    """
+    Раз в N шагов сохраняет:
+      - model.zip (SAC+HER)
+      - vecnormalize.pkl (если есть VecNormalize)
+      - replay_buffer.pkl (если включён save_buffer)
+      - meta.json (curriculum stage, timestamp)
+    """
+    def __init__(self, ckpt_dir: str, save_every: int, save_buffer: bool = True, verbose: int = 1):
+        super().__init__(verbose)
+        self.ckpt_dir = ckpt_dir
+        self.save_every = int(save_every)
+        self.save_buffer = bool(save_buffer)
+        os.makedirs(self.ckpt_dir, exist_ok=True)
+
+    def _get_vecnorm(self):
+        # пытаемся найти VecNormalize-обёртку
+        try:
+            from stable_baselines3.common.vec_env import VecNormalize
+            env = self.training_env
+            return env if isinstance(env, VecNormalize) else None
+        except Exception:
+            return None
+
+    def _curriculum_stage_snapshot(self):
+        # пытаемся спросить стадии у всех воркеров
+        stages = None
+        try:
+            stages = self.training_env.env_method("get_curriculum_stage")
+        except Exception:
+            # ок, может только у корневой среды
+            env = self.training_env
+            if hasattr(env, "get_curriculum_stage"):
+                stages = [env.get_curriculum_stage()]
+        return stages
+
+    def _on_step(self) -> bool:
+        if self.save_every <= 0:
+            return True
+        # глобальный счётчик шагов (суммарно)
+        n_steps = self.num_timesteps
+        if n_steps > 0 and n_steps % self.save_every == 0:
+            tag = f"step_{n_steps}"
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+
+            model_path   = os.path.join(self.ckpt_dir, f"model_{tag}.zip")
+            vecnorm_path = os.path.join(self.ckpt_dir, f"vecnormalize_{tag}.pkl")
+            rb_path      = os.path.join(self.ckpt_dir, f"replay_buffer_{tag}.pkl")
+            meta_path    = os.path.join(self.ckpt_dir, f"meta_{tag}.json")
+
+            # 1) модель
+            self.model.save(model_path)
+            # 2) VecNormalize статы
+            vn = self._get_vecnorm()
+            if vn is not None:
+                vn.save(vecnorm_path)
+            # 3) реплей буфер
+            if self.save_buffer:
+                try:
+                    self.model.save_replay_buffer(rb_path)
+                except Exception as e:
+                    if self.verbose:
+                        print(f"[ckpt] replay buffer save failed: {e}")
+            # 4) мета
+            meta = {
+                "timestamp": stamp,
+                "num_timesteps": int(n_steps),
+                "curriculum_stage": self._curriculum_stage_snapshot(),
+            }
+            with open(meta_path, "w") as f:
+                json.dump(meta, f, indent=2)
+
+            if self.verbose:
+                print(f"[ckpt] saved at {n_steps}: {model_path}")
+        return True
+
+
+def latest_ckpt(ckpt_dir: str):
+    if not os.path.isdir(ckpt_dir):
+        return None
+    zips = [f for f in os.listdir(ckpt_dir) if f.startswith("model_step_") and f.endswith(".zip")]
+    if not zips:
+        return None
+    # сортируем по шагам
+    def step_of(name):  # model_step_123456.zip
+        try:
+            return int(name.split("model_step_")[1].split(".zip")[0])
+        except Exception:
+            return -1
+    zips.sort(key=step_of)
+    return os.path.join(ckpt_dir, zips[-1])
+
+def load_vecnorm_if_any(env, vecnorm_candidate_path: str):
+    # Если рядом с моделью есть соответствующий vecnormalize_*.pkl — загрузим
+    from stable_baselines3.common.vec_env import VecNormalize, DummyVecEnv
+    if not isinstance(env, (DummyVecEnv, VecNormalize)):
+        return env  # на всякий случай
+    base = os.path.basename(vecnorm_candidate_path)
+    if not os.path.exists(vecnorm_candidate_path):
+        return env
+    v = VecNormalize.load(vecnorm_candidate_path, env)
+    v.training = True   # мы продолжаем обучение
+    v.norm_reward = False
+    # если Dict-obs: нормализуем только observation
+    if isinstance(v.obs_rms, dict):
+        v.norm_obs_keys = (["observation"] if "observation" in v.obs_rms else list(v.obs_rms.keys()))
+    return v
+
+
+

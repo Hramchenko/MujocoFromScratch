@@ -28,13 +28,7 @@ from multitask_dispatching import *
 # =========================
 # Билдеры и сборка MultiTask
 # =========================
-def _build_base(args) -> TouchCube3DOF:
-    base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum)
-    if args.base_substeps > 0:
-        base.substeps = int(args.base_substeps)
-    if args.inner_action_scale_mul != 1.0:
-        base.action_scale = np.asarray(base.action_scale, dtype=float) * float(args.inner_action_scale_mul)
-    return base
+
 
 def _build_touch(base_env: TouchCube3DOF, args, train_mode: bool) -> gym.Env:
     env = make_task_wrapper(base_env, args, train_mode)  # используем вашу дефолтную обёртку
@@ -334,7 +328,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 # --- билдер для pick&hold ---
-def build_pick_and_hold(base_env: TouchCube3DOF, args, train_mode: bool) -> gym.Env:
+def build_pick_and_hold(args, train_mode: bool) -> gym.Env:
+    base_env = build_base(args)
     env = PickAndHoldHER_Shaped(
         base_env=base_env,
         # наследуем все параметры от touch (ваши args):
@@ -375,106 +370,54 @@ def build_pick_and_hold(base_env: TouchCube3DOF, args, train_mode: bool) -> gym.
 register_task("lift", build_pick_and_hold, [0, 1])  # если touch = [1,0], то lift = [0,1]
 
 
-def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
-    """Если --tasks пусто → поведение как раньше (одна touch); иначе — MultiTaskDispatchEnv."""
-    if not getattr(args, "tasks", ""):
-        base = _build_base(args)
-        wrap = wrapper_fn or make_task_wrapper
-        env = wrap(base, args, train_mode)
-        if not hasattr(env, "task_name"):
-            setattr(env, "task_name", "touch")
-        return env
-    return make_dispatch_env(args, _build_base, train_mode)
+# def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
+#     """Если --tasks пусто → поведение как раньше (одна touch); иначе — MultiTaskDispatchEnv."""
+#     if not getattr(args, "tasks", ""):
+#         base = build_base(args)
+#         wrap = wrapper_fn or make_task_wrapper
+#         env = wrap(base, args, train_mode)
+#         if not hasattr(env, "task_name"):
+#             raise Exception()
+#         return env
+#     return make_multitask_dispatch_env(args, build_base, train_mode)
 
 
 
-# =========================
-# Переопределяем фабрики векторных сред из базового скрипта
-# =========================
-def _make_single_env(args, seed_offset: int, train_mode: bool, wrapper_fn=None):
-    def _thunk():
-        env = make_tasks_or_dispatch(args, train_mode=train_mode, wrapper_fn=wrapper_fn)
+# # =========================
+# # Переопределяем фабрики векторных сред из базового скрипта
+# # =========================
+# def _make_single_env(args, seed_offset: int, train_mode: bool, wrapper_fn=None):
+#     def _thunk():
+#         env = make_tasks_or_dispatch(args, train_mode=train_mode, wrapper_fn=wrapper_fn)
         
-        # wrap = wrapper_fn or make_task_wrapper
-        # env = wrap(env, args, train_mode)
-        env.set_curriculum_stage(0)
-        if args.seed is not None:
-            env.reset(seed=args.seed + seed_offset)
-        return env
-    return _thunk
+#         # wrap = wrapper_fn or make_task_wrapper
+#         # env = wrap(env, args, train_mode)
+#         env.set_curriculum_stage(0)
+#         if args.seed is not None:
+#             env.reset(seed=args.seed + seed_offset)
+#         return env
+#     return _thunk
 
-def make_vec_env_train(args, wrapper_fn=None):
-    thunks = [_make_single_env(args, i, train_mode=True, wrapper_fn=wrapper_fn) for i in range(args.n_envs)]
-    venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
-    if args.normalize:
-        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
-    venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
-    return venv
+# def make_vec_env_train(args, wrapper_fn=None):
+#     thunks = [_make_single_env(args, i, train_mode=True, wrapper_fn=wrapper_fn) for i in range(args.n_envs)]
+#     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
+#     if args.normalize:
+#         venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
+#     venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
+#     return venv
 
 
 
-def make_env_demo(args, clone_from=None, wrapper_fn=None):
-    """
-    Собирает одиночную env для демо/вьюера.
-    - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
-    - Если включена нормализация: оборачиваем в DummyVecEnv -> VecNormalize (clone/load/new, freeze stats) -> VecMonitor.
-    - Иначе: обычный Monitor.
-    """
-    # 1) Создаём "сырую" среду (без VecNormalize/Monitor)
-    env = _make_single_env(args, seed_offset=0, train_mode=False, wrapper_fn=wrapper_fn)()
 
-    # 2) Если это MultiTaskDispatchEnv и пользователь задал конкретную задачу для показа — фиксируем её
-    pv_task = getattr(args, "pv_task", "")
-    try:
-        # импорт здесь, чтобы функция не зависела жёстко от порядка импорта модулей
-        from multitask_dispatching import MultiTaskDispatchEnv  # или оттуда, где объявлен класс
-    except Exception:
-        MultiTaskDispatchEnv = None  # fallback: просто пропустим фиксацию
-
-    if pv_task and MultiTaskDispatchEnv is not None and isinstance(env, MultiTaskDispatchEnv):
-        env.set_view_task(pv_task)  # теперь reset/step будут всегда этой задачи, и .base станет доступен для viewer
-
-    # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
-    if args.normalize:
-        venv = DummyVecEnv([lambda: env])
-
-        if clone_from is not None:
-            # Клонируем статы нормализации из тренировочной среды
-            venv = clone_vecnorm_stats(clone_from, venv)
-            venv.training = False
-            venv.norm_reward = False
-
-        elif os.path.exists(args.vecnorm_path):
-            # Грузим сохранённые статы
-            venv = VecNormalize.load(args.vecnorm_path, venv)
-            venv.training = False
-            venv.norm_reward = False
-            # Для Dict-obs нормализуем только те ключи, для которых есть статы
-            if isinstance(venv.obs_rms, dict):
-                venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms
-                                      else list(venv.obs_rms.keys()))
-        else:
-            # Пустая (замороженная) нормализация
-            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
-                                norm_obs_keys=["observation"])
-            venv.training = False
-            venv.norm_reward = False
-
-        # Логируем полезные поля из info (task нужен для per-task success_rate)
-        venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
-        return venv
-
-    # 4) Без нормализации — одиночный Monitor
-    return Monitor(env, info_keywords=("is_success", "distance", "task"))
 
 
 import os
 import touch_the_cube_dense_v2_vectorized as base  # модуль, где лежит train_sac_her
 
 # подменяем фабрики окружений базового раннера
-base._make_single_env   = _make_single_env
-base.make_vec_env_train = make_vec_env_train
-base.make_env_demo      = make_env_demo
+# base._make_single_env   = _make_single_env
+# base.make_vec_env_train = make_vec_env_train
+# base.make_env_demo      = make_env_demo
 
 # =========================
 # CLI: расширяем базовый парсер
@@ -506,6 +449,9 @@ def main():
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
 
+    
+    env_builder = make_multitask_dispatch_env_builder(build_base)
+
     # args = build_argparser_multitask().parse_args()
     if args.train_steps > 0:
 
@@ -514,9 +460,9 @@ def main():
             "lift": AdaptiveCurriculumCallback(window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, verbose=1)
         }, only_dones=True)        
 
-        train_sac_her(args, curriculum_callback=curriculum)   # используем реализацию из базового файла
+        train_sac_her(args, env_builder, curriculum_callback=curriculum, vec_monitor_keywords=("is_success", "distance", "task"))   # используем реализацию из базового файла
     if args.demo_episodes > 0:
-        demo_sac_her(args)
+        demo_sac_her(args, env_builder)
 
 if __name__ == "__main__":
     main()

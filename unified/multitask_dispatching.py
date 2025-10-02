@@ -215,25 +215,27 @@ class MultiTaskDispatchEnv(gym.Env):
             raise AttributeError("Selected task does not expose `.base` for viewer")
         return b                
 
-def make_dispatch_env(args, _build_base, train_mode):
-    task_names = [s.strip().lower() for s in args.tasks.split(",") if s.strip()]
-    probs = None
-    if getattr(args, "task_probs", ""):
-        probs = [float(x) for x in args.task_probs.split(",")]
-        assert len(probs) == len(task_names), "--task-probs must match --tasks length"
+def make_multitask_dispatch_env_builder(_build_base):
+    def make_multitask_dispatch_env(args, train_mode):
+        task_names = [s.strip().lower() for s in args.tasks.split(",") if s.strip()]
+        probs = None
+        if getattr(args, "task_probs", ""):
+            probs = [float(x) for x in args.task_probs.split(",")]
+            assert len(probs) == len(task_names), "--task-probs must match --tasks length"
 
-    tasks, names, one_hots = [], [], []
-    oh_len = None
-    for name in task_names:
-        assert name in TASK_REGISTRY, f"Unknown task '{name}'. Available: {list(TASK_REGISTRY)}"
-        spec = TASK_REGISTRY[name]
-        base = _build_base(args)
-        env = spec.builder(base, args, train_mode)
-        setattr(env, "task_name", name)
-        if oh_len is None:
-            oh_len = len(spec.one_hot)
-        else:
-            assert len(spec.one_hot) == oh_len, "all one_hot vectors must have equal length"
-        tasks.append(env); names.append(name); one_hots.append(spec.one_hot)
+        tasks, names, one_hots = [], [], []
+        oh_len = None
+        for name in task_names:
+            assert name in TASK_REGISTRY, f"Unknown task '{name}'. Available: {list(TASK_REGISTRY)}"
+            spec = TASK_REGISTRY[name]
+            base = _build_base(args)
+            env = spec.builder(args, train_mode)
+            setattr(env, "task_name", name)
+            if oh_len is None:
+                oh_len = len(spec.one_hot)
+            else:
+                assert len(spec.one_hot) == oh_len, "all one_hot vectors must have equal length"
+            tasks.append(env); names.append(name); one_hots.append(spec.one_hot)
 
-    return MultiTaskDispatchEnv(tasks, names=names, one_hots=one_hots, probs=probs)
+        return MultiTaskDispatchEnv(tasks, names=names, one_hots=one_hots, probs=probs)
+    return make_multitask_dispatch_env
