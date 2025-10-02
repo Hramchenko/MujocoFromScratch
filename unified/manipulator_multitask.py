@@ -375,10 +375,6 @@ def build_pick_and_hold(base_env: TouchCube3DOF, args, train_mode: bool) -> gym.
 register_task("lift", build_pick_and_hold, [0, 1])  # если touch = [1,0], то lift = [0,1]
 
 
-
-
-
-
 def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
     """Если --tasks пусто → поведение как раньше (одна touch); иначе — MultiTaskDispatchEnv."""
     if not getattr(args, "tasks", ""):
@@ -388,28 +384,9 @@ def make_tasks_or_dispatch(args, train_mode: bool, wrapper_fn=None) -> gym.Env:
         if not hasattr(env, "task_name"):
             setattr(env, "task_name", "touch")
         return env
+    return make_dispatch_env(args, _build_base, train_mode)
 
-    task_names = [s.strip().lower() for s in args.tasks.split(",") if s.strip()]
-    probs = None
-    if getattr(args, "task_probs", ""):
-        probs = [float(x) for x in args.task_probs.split(",")]
-        assert len(probs) == len(task_names), "--task-probs must match --tasks length"
 
-    tasks, names, one_hots = [], [], []
-    oh_len = None
-    for name in task_names:
-        assert name in TASK_REGISTRY, f"Unknown task '{name}'. Available: {list(TASK_REGISTRY)}"
-        spec = TASK_REGISTRY[name]
-        base = _build_base(args)
-        env = spec.builder(base, args, train_mode)
-        setattr(env, "task_name", name)
-        if oh_len is None:
-            oh_len = len(spec.one_hot)
-        else:
-            assert len(spec.one_hot) == oh_len, "all one_hot vectors must have equal length"
-        tasks.append(env); names.append(name); one_hots.append(spec.one_hot)
-
-    return MultiTaskDispatchEnv(tasks, names=names, one_hots=one_hots, probs=probs)
 
 # =========================
 # Переопределяем фабрики векторных сред из базового скрипта
@@ -420,8 +397,7 @@ def _make_single_env(args, seed_offset: int, train_mode: bool, wrapper_fn=None):
         
         # wrap = wrapper_fn or make_task_wrapper
         # env = wrap(env, args, train_mode)
-        if hasattr(env, "set_curriculum_stage"):
-            env.set_curriculum_stage(0)
+        env.set_curriculum_stage(0)
         if args.seed is not None:
             env.reset(seed=args.seed + seed_offset)
         return env
@@ -526,7 +502,7 @@ def main():
     import shlex
     #cmd_string = """ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --tasks touch,lift --task-probs 0.6,0.4"""
 
-    cmd_string = """ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1 --tasks lift """
+    cmd_string = """ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift """
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
 

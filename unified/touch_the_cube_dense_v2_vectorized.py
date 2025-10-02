@@ -164,6 +164,8 @@ class TouchCubeHER_Shaped(gym.Env):
         self._succ_streak = 0
         self._ever_success = False  # <- успех «когда-либо в эпизоде»
 
+        self.stage = 0
+
     # --- Goal API: цель — обнулить (cube-eef) ---
     def compute_reward(self, achieved, desired, info):
 
@@ -211,6 +213,8 @@ class TouchCubeHER_Shaped(gym.Env):
 
 
     def reset(self, *, seed=None, options=None):
+        if self.stage > 0:
+            print(f"touch curriculum {self.stage}")
         rng = self.base._rng
         episode = self.base._episode_idx
         # куррикулум спауна цели
@@ -345,6 +349,7 @@ class TouchCubeHER_Shaped(gym.Env):
     def set_curriculum_stage(self, stage: int):
         """Мягко меняем «сложность» (вызывается через env_method)."""
         s = int(stage)
+        self.stage = stage
         if s <= 0:
             self.thresh_enter, self.thresh_exit, self.success_hold = 0.090, 0.105, 3
             self.w_top, self.elbow_margin = 0.6, 0.04
@@ -353,11 +358,14 @@ class TouchCubeHER_Shaped(gym.Env):
             self.thresh_enter, self.thresh_exit, self.success_hold = 0.075, 0.090, 5
             self.w_top, self.elbow_margin = 1.1, 0.05
             self.action_smooth, self.action_scale_mul = 0.85, 1.0
-            #print("touch curriculum 1")
+            
         else:  # s >= 2
             self.thresh_enter, self.thresh_exit, self.success_hold = 0.065, 0.075, 7
             self.w_top, self.elbow_margin = 1.6, 0.07
             self.action_smooth, self.action_scale_mul = 0.85, 0.9
+
+    def get_curriculum_stage(self):
+        return self.stage
 
 
 
@@ -451,42 +459,70 @@ from model_viewer import *
 
 # ======================== ТРЕНИРОВКА / ДЕМО ========================
 def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
+    
+
     env = make_vec_env_train(args, wrapper_fn=wrapper_fn)
 
-    # HER-буфер: можно сэмплировать только после конца 1-го эпизода → задержим старт
-    max_ep_len = get_max_ep_len_from_any(env)
-    learning_starts = max(args.learning_starts, max_ep_len + 1)
+    # 2) если резюмируем — подхватим последний чекпойнт
+    ckpt_path = args.ckpt_path or ( _latest_ckpt(args.ckpt_dir) if args.resume else "" )
+    resume = bool(args.resume and ckpt_path)
 
-    # Совместимо с n_envs>1: step-based обновления
-    train_freq_steps = args.train_freq_steps if args.train_freq_steps > 0 else max_ep_len
-    train_freq = (train_freq_steps, "step")
-    gradient_steps = args.gradient_steps  # -1 → столько же градиентных шагов, сколько собрано
+    # если normalize включён — загрузим соответствующие статы, чтобы размеры/масштабы совпали
+    if resume and args.normalize:
+        # предполагаем имя вида model_step_123456.zip -> vecnormalize_step_123456.pkl
+        tag = os.path.basename(ckpt_path).replace("model_", "").replace(".zip", "")
+        vn_candidate = os.path.join(args.ckpt_dir, f"vecnormalize_{tag}.pkl")
+        env = load_vecnorm_if_any(env, vn_candidate)
 
-    model = SAC(
-        policy="MultiInputPolicy",            # Dict-obs (GoalEnv) — необходимо для HER
-        env=env,
-        replay_buffer_class=HerReplayBuffer,  # HER как буфер (SB3)
-        replay_buffer_kwargs=dict(
-            n_sampled_goal=args.n_sampled_goal,
-            goal_selection_strategy=args.goal_strategy,
-            copy_info_dict=True,
-        ),
-        buffer_size=args.buffer_size,
-        batch_size=args.batch_size,
-        gamma=args.gamma,
-        learning_rate=args.lr,
-        ent_coef=args.ent_coef,
-        target_entropy=args.target_entropy,
-        learning_starts=learning_starts,
-        train_freq=train_freq,
-        gradient_steps=gradient_steps,
-        verbose=1,
-        device="auto",
-        tensorboard_log=args.tb_log,
-        stats_window_size=args.stats_window_size,  # сглаживание mean-метрик в консоли
-    )
-    print(f"[train] n_envs={args.n_envs}, max_ep_len={max_ep_len}, "
-          f"learning_starts={learning_starts}, train_freq={train_freq}, gradient_steps={gradient_steps}")
+    # 3) модель
+    if resume:
+        print(f"[train] resume from {ckpt_path}")
+        model = SAC.load(ckpt_path, env=env, tensorboard_log=args.tb_log, print_system_info=False)
+        if args.resume_buffer:
+            # replay_buffer_step_*.pkl
+            tag = os.path.basename(ckpt_path).replace("model_", "").replace(".zip", "")
+            rb_path = os.path.join(args.ckpt_dir, f"replay_buffer_{tag}.pkl")
+            if os.path.exists(rb_path):
+                try:
+                    model.load_replay_buffer(rb_path)
+                    print(f"[train] loaded replay buffer: {rb_path}")
+                except Exception as e:
+                    print(f"[train] replay buffer load failed: {e}")
+    else:    
+        # HER-буфер: можно сэмплировать только после конца 1-го эпизода → задержим старт
+        max_ep_len = get_max_ep_len_from_any(env)
+        learning_starts = max(args.learning_starts, max_ep_len + 1)
+
+        # Совместимо с n_envs>1: step-based обновления
+        train_freq_steps = args.train_freq_steps if args.train_freq_steps > 0 else max_ep_len
+        train_freq = (train_freq_steps, "step")
+        gradient_steps = args.gradient_steps  # -1 → столько же градиентных шагов, сколько собрано
+
+        model = SAC(
+            policy="MultiInputPolicy",            # Dict-obs (GoalEnv) — необходимо для HER
+            env=env,
+            replay_buffer_class=HerReplayBuffer,  # HER как буфер (SB3)
+            replay_buffer_kwargs=dict(
+                n_sampled_goal=args.n_sampled_goal,
+                goal_selection_strategy=args.goal_strategy,
+                copy_info_dict=True,
+            ),
+            buffer_size=args.buffer_size,
+            batch_size=args.batch_size,
+            gamma=args.gamma,
+            learning_rate=args.lr,
+            ent_coef=args.ent_coef,
+            target_entropy=args.target_entropy,
+            learning_starts=learning_starts,
+            train_freq=train_freq,
+            gradient_steps=gradient_steps,
+            verbose=1,
+            device="auto",
+            tensorboard_log=args.tb_log,
+            stats_window_size=args.stats_window_size,  # сглаживание mean-метрик в консоли
+        )
+        print(f"[train] n_envs={args.n_envs}, max_ep_len={max_ep_len}, "
+            f"learning_starts={learning_starts}, train_freq={train_freq}, gradient_steps={gradient_steps}")
 
     if curriculum_callback is None:
         # Колбэки: куррикулам + метрика + (опц.) периодический viewer + EvalCallback
@@ -513,6 +549,18 @@ def train_sac_her(args, wrapper_fn=None, curriculum_callback=None):
             normalize=args.normalize,
         )
         callback_list.append(pv_cb)
+
+
+    # периодическое сохранение
+    if args.ckpt_every > 0:
+        callback_list.append(CheckpointEverythingCallback(
+            ckpt_dir=args.ckpt_dir,
+            save_every=args.ckpt_every,
+            save_buffer=True,   # можно поставить False, если буфер огромный
+            verbose=1,
+        ))
+
+
 
     # Оценка/валидация: отдельная env с теми же VecNormalize статами; логирует eval/success_rate.
     #eval_env = make_env_demo(args)
@@ -583,6 +631,18 @@ def build_argparser():
     p.add_argument("--model-path", type=str, default="sac_her_touchcube_parallel.zip")
     p.add_argument("--slowdown", type=float, default=3.0)
     p.add_argument("--seed", type=int, default=None)
+
+
+    p.add_argument("--ckpt-dir", type=str, default="./checkpoints",
+                help="Папка для периодических чекпойнтов")
+    p.add_argument("--ckpt-every", type=int, default=50000,
+                help="Сохранять чекпойнт каждые N шагов обучения (0 = выкл)")
+    p.add_argument("--resume", action="store_true",
+                help="Продолжить обучение из чекпойнта (--ckpt-path или последний в --ckpt-dir)")
+    p.add_argument("--ckpt-path", type=str, default="",
+                help="Путь к .zip модели для рестарта (если пусто — берётся последний из --ckpt-dir)")
+    p.add_argument("--resume-buffer", action="store_true",
+                help="Подгрузить replay buffer из чекпойнта, если есть")      
 
     # Параллельные среды
     p.add_argument("--n-envs", type=int, default=8)
@@ -671,6 +731,9 @@ def build_argparser():
     p.add_argument("--lambda-limit", type=float, default=1e-3)
     p.add_argument("--limit-width", type=float, default=0.15)
     p.add_argument("--time-penalty-scale", type=float, default=1.0)
+
+
+  
 
 
     return p
