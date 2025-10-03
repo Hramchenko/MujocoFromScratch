@@ -389,6 +389,42 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords):
 import os
 
 
+# --- строгий restore: либо clone_from, либо файл path; иначе ошибка ---
+def restore_vecnorm_or_fail(base_venv, *, clone_from=None, path: str,
+                            freeze_stats: bool, norm_obs_keys=("observation",)) -> VecNormalize:
+    """
+    Оборачивает base_venv в VecNormalize с корректными статистиками.
+    Порядок:
+      1) если clone_from — клонируем из тренировочного VecNormalize;
+      2) иначе грузим из path (файл .pkl должен существовать);
+      3) при freeze_stats=True — venv.training=False, norm_reward=False.
+    Если ничего не удалось — RuntimeError.
+    """
+    if clone_from is not None:
+        if not isinstance(clone_from, VecNormalize):
+            raise RuntimeError("clone_from must be a VecNormalize instance")
+        with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
+            clone_from.save(tmp.name)
+            venv = VecNormalize.load(tmp.name, base_venv)
+    else:
+        if not os.path.exists(path):
+            raise RuntimeError(f"VecNormalize file not found: {path}")
+        venv = VecNormalize.load(path, base_venv)
+
+    if freeze_stats:
+        venv.training = False
+        venv.norm_reward = False
+
+    # если Dict-obs: нормализуем только указанные ключи, но только те, для которых есть статы
+    if isinstance(venv.obs_rms, dict):
+        keys_present = set(venv.obs_rms.keys())
+        desired = [k for k in norm_obs_keys if k in keys_present]
+        if not desired:
+            # защитимся от случая, когда в файле нет статов по нужному ключу
+            raise RuntimeError(f"VecNormalize stats do not contain required keys: {norm_obs_keys}")
+        venv.norm_obs_keys = desired
+    return venv
+
 def make_env_demo(args, env_builder, clone_from=None):
     """
     Собирает одиночную env для демо/вьюера.
@@ -413,30 +449,15 @@ def make_env_demo(args, env_builder, clone_from=None):
     # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
         venv = DummyVecEnv([lambda: env])
-
-        if clone_from is not None:
-            # Клонируем статы нормализации из тренировочной среды
-            venv = clone_vecnorm_stats(clone_from, venv)
-            venv.training = False
-            venv.norm_reward = False
-
-        elif os.path.exists(args.vecnorm_path):
-            # Грузим сохранённые статы
-            venv = VecNormalize.load(args.vecnorm_path, venv)
-            venv.training = False
-            venv.norm_reward = False
-            # Для Dict-obs нормализуем только те ключи, для которых есть статы
-            if isinstance(venv.obs_rms, dict):
-                venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms
-                                      else list(venv.obs_rms.keys()))
-        else:
-            # Пустая (замороженная) нормализация
-            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0,
-                                norm_obs_keys=["observation"])
-            venv.training = False
-            venv.norm_reward = False
-
-        # Логируем полезные поля из info (task нужен для per-task success_rate)
+        # ВОССТАНОВИТЬ ИЛИ УПАСТЬ
+        venv = restore_vecnorm_or_fail(
+            venv,
+            clone_from=clone_from,
+            path=args.vecnorm_path,
+            freeze_stats=True,                 # в демо/валидации замораживаем статы
+            norm_obs_keys=("observation",),    # НЕ нормализуем image/* и прочие датчики
+        )
+        # лог полезных info (в т.ч. 'task' для пер-тасковых метрик)
         venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
         return venv
 
