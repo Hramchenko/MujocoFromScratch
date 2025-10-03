@@ -381,7 +381,11 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords):
     thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
     if args.normalize:
-        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
+        if args.resume:
+            p = os.path.join(args.ckpt_path, "vecnorm.pt")
+            venv = restore_vecnorm_or_fail(venv, clone_from=None, path=p, freeze_stats=False)
+        else:
+            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
     venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
     return venv
 
@@ -389,41 +393,6 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords):
 import os
 
 
-# --- строгий restore: либо clone_from, либо файл path; иначе ошибка ---
-def restore_vecnorm_or_fail(base_venv, *, clone_from=None, path: str,
-                            freeze_stats: bool, norm_obs_keys=("observation",)) -> VecNormalize:
-    """
-    Оборачивает base_venv в VecNormalize с корректными статистиками.
-    Порядок:
-      1) если clone_from — клонируем из тренировочного VecNormalize;
-      2) иначе грузим из path (файл .pkl должен существовать);
-      3) при freeze_stats=True — venv.training=False, norm_reward=False.
-    Если ничего не удалось — RuntimeError.
-    """
-    if clone_from is not None:
-        if not isinstance(clone_from, VecNormalize):
-            raise RuntimeError("clone_from must be a VecNormalize instance")
-        with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
-            clone_from.save(tmp.name)
-            venv = VecNormalize.load(tmp.name, base_venv)
-    else:
-        if not os.path.exists(path):
-            raise RuntimeError(f"VecNormalize file not found: {path}")
-        venv = VecNormalize.load(path, base_venv)
-
-    if freeze_stats:
-        venv.training = False
-        venv.norm_reward = False
-
-    # если Dict-obs: нормализуем только указанные ключи, но только те, для которых есть статы
-    if isinstance(venv.obs_rms, dict):
-        keys_present = set(venv.obs_rms.keys())
-        desired = [k for k in norm_obs_keys if k in keys_present]
-        if not desired:
-            # защитимся от случая, когда в файле нет статов по нужному ключу
-            raise RuntimeError(f"VecNormalize stats do not contain required keys: {norm_obs_keys}")
-        venv.norm_obs_keys = desired
-    return venv
 
 def make_env_demo(args, env_builder, clone_from=None):
     """
@@ -449,14 +418,14 @@ def make_env_demo(args, env_builder, clone_from=None):
     # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
         venv = DummyVecEnv([lambda: env])
-        # ВОССТАНОВИТЬ ИЛИ УПАСТЬ
-        venv = restore_vecnorm_or_fail(
-            venv,
-            clone_from=clone_from,
-            path=args.vecnorm_path,
-            freeze_stats=True,                 # в демо/валидации замораживаем статы
-            norm_obs_keys=("observation",),    # НЕ нормализуем image/* и прочие датчики
-        )
+        vecnorm_path = ""
+        # if args.resume:
+        #     vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
+
+        if clone_from is not None:
+            venv = clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
+        else:
+            raise Exception()
         # лог полезных info (в т.ч. 'task' для пер-тасковых метрик)
         venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
         return venv
@@ -466,34 +435,7 @@ def make_env_demo(args, env_builder, clone_from=None):
 
 
 
-def save_vecnorm_strict(env, path: str):
-    """
-    Сохраняет VecNormalize-статистики. Если VecNormalize не найден — бросает RuntimeError.
-    """
-    vn = env
-    if not isinstance(vn, VecNormalize):
-        # возможен VecMonitor(VecNormalize(DummyVecEnv))
-        vn = getattr(env, "venv", None)
-    if not isinstance(vn, VecNormalize):
-        raise RuntimeError("VecNormalize not found in env stack; cannot save normalization stats")
-    vn.save(path)
 
-def load_vecnorm_strict(base_venv, path: str, *, freeze_stats: bool) -> VecNormalize:
-    """
-    Жёсткая загрузка VecNormalize из 'path'. Если файла нет или что-то пошло не так — ошибка.
-    Возвращает VecNormalize, обёрнутый вокруг base_venv.
-    """
-    if not os.path.exists(path):
-        raise RuntimeError(f"VecNormalize file not found: {path}")
-    venv = VecNormalize.load(path, base_venv)
-    if freeze_stats:
-        venv.training = False
-        venv.norm_reward = False
-        # если Dict-obs: нормализуем только те ключи, для которых есть статы
-        if isinstance(venv.obs_rms, dict):
-            venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms
-                                  else list(venv.obs_rms.keys()))
-    return venv
 
 # ======================== Периодический viewer во время обучения ========================
 import mujoco
@@ -547,12 +489,12 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     ckpt_path = args.ckpt_path or ( _latest_ckpt(args.ckpt_dir) if args.resume else "" )
     resume = bool(args.resume and ckpt_path)
 
-    # если normalize включён — загрузим соответствующие статы, чтобы размеры/масштабы совпали
-    if resume and args.normalize:
-        # предполагаем имя вида model_step_123456.zip -> vecnormalize_step_123456.pkl
-        tag = os.path.basename(ckpt_path).replace("model_", "").replace(".zip", "")
-        vn_candidate = os.path.join(args.ckpt_dir, f"vecnormalize_{tag}.pkl")
-        env = load_vecnorm_if_any(env, vn_candidate)
+    # # если normalize включён — загрузим соответствующие статы, чтобы размеры/масштабы совпали
+    # if resume and args.normalize:
+    #     # предполагаем имя вида model_step_123456.zip -> vecnormalize_step_123456.pkl
+    #     tag = os.path.basename(ckpt_path).replace("model_", "").replace(".zip", "")
+    #     vn_candidate = os.path.join(args.ckpt_dir, f"vecnormalize_{tag}.pkl")
+    #     env = load_vecnorm_if_any(env, vn_candidate)
 
     # 3) модель
     if resume:

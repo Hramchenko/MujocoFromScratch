@@ -21,6 +21,7 @@ import argparse
 from dataclasses import dataclass
 from typing import Any, Dict
 import mujoco
+import os
 
 # ===================== helpers =====================
 def quat_from_eulerXYZ(roll, pitch, yaw):
@@ -70,7 +71,7 @@ def step_robust(env, act) -> Tuple[Any, dict, bool]:
         return obs, (info or {}), bool(term or trunc)
 
 # --- общий хелпер для клонирования нормализации (train -> eval/demo) ---
-def clone_vecnorm_stats(train_env, eval_venv):
+def clone_vecnorm_stats(train_env, eval_venv, freeze_stats):
     from stable_baselines3.common.vec_env import VecNormalize
     import tempfile
     if not isinstance(train_env, VecNormalize):
@@ -78,10 +79,65 @@ def clone_vecnorm_stats(train_env, eval_venv):
     with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
         train_env.save(tmp.name)
         eval_venv = VecNormalize.load(tmp.name, eval_venv)
-    eval_venv.training = False
-    eval_venv.norm_reward = False
+    postprocess_vecnorm_loading(eval_venv, freeze_stats)
     return eval_venv
 
+
+def save_vecnorm_strict(env, path: str):
+    """
+    Сохраняет VecNormalize-статистики. Если VecNormalize не найден — бросает RuntimeError.
+    """
+    vn = env
+    if not isinstance(vn, VecNormalize):
+        # возможен VecMonitor(VecNormalize(DummyVecEnv))
+        vn = getattr(env, "venv", None)
+    if not isinstance(vn, VecNormalize):
+        raise RuntimeError("VecNormalize not found in env stack; cannot save normalization stats")
+    vn.save(path)
+
+def load_vecnorm_strict(base_venv, path: str, *, freeze_stats: bool) -> VecNormalize:
+    """
+    Жёсткая загрузка VecNormalize из 'path'. Если файла нет или что-то пошло не так — ошибка.
+    Возвращает VecNormalize, обёрнутый вокруг base_venv.
+    """
+    if not os.path.exists(path):
+        raise RuntimeError(f"VecNormalize file not found: {path}")
+    venv = VecNormalize.load(path, base_venv)
+    postprocess_vecnorm_loading(venv, freeze_stats)
+    return venv    
+
+
+def postprocess_vecnorm_loading(venv, freeze_stats):
+    if freeze_stats:
+        venv.training = False
+        venv.norm_reward = False
+
+
+
+# # --- строгий restore: либо clone_from, либо файл path; иначе ошибка ---
+# def restore_vecnorm_or_fail(base_venv, *, clone_from=None, path: str,
+#                             freeze_stats: bool, norm_obs_keys=("observation",)) -> VecNormalize:
+#     """
+#     Оборачивает base_venv в VecNormalize с корректными статистиками.
+#     Порядок:
+#       1) если clone_from — клонируем из тренировочного VecNormalize;
+#       2) иначе грузим из path (файл .pkl должен существовать);
+#       3) при freeze_stats=True — venv.training=False, norm_reward=False.
+#     Если ничего не удалось — RuntimeError.
+#     """
+#     if clone_from is not None:
+#         if not isinstance(clone_from, VecNormalize):
+#             raise RuntimeError("clone_from must be a VecNormalize instance")
+#         with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
+#             clone_from.save(tmp.name)
+#             venv = VecNormalize.load(tmp.name, base_venv)
+#     else:
+#         if not os.path.exists(path):
+#             raise RuntimeError(f"VecNormalize file not found: {path}")
+#         venv = VecNormalize.load(path, base_venv)
+#     postprocess_vecnorm_loading(venv, freeze_stats)
+
+#     return venv
 
 
 
