@@ -383,7 +383,7 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords):
     if args.normalize:
         if args.resume:
             p = os.path.join(args.ckpt_path, "vecnorm.pt")
-            venv = restore_vecnorm_or_fail(venv, clone_from=None, path=p, freeze_stats=False)
+            venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
         else:
             venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
     venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
@@ -584,14 +584,11 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
         ))
 
     # Оценка/валидация: отдельная env с теми же VecNormalize статами; логирует eval/success_rate.
-    #eval_env = make_env_demo(args)
-
-    vecnorm_ref = find_vecnormalize(env)
-    eval_env = make_env_demo(args, env_builder, clone_from=vecnorm_ref)
     eval_cb = EvalCallback(
-        eval_env=eval_env,
+        make_single_env_fn=_single_env_factory_for_viewer,
+        use_normalization=args.normalize,
         n_eval_episodes=10,
-        eval_freq=max(10_000, train_freq_steps),
+        eval_freq=args.eval_freq, #max(10_000, train_freq_steps),
         deterministic=True,
         render=False,
         verbose=1
@@ -702,6 +699,8 @@ def build_argparser():
                    help="K для train_freq=(K,'step'); 0 → автоматически = max_ep_len")
     p.add_argument("--gradient-steps", type=int, default=-1,
                    help="-1 → столько же шагов градиента, сколько собрано в rollout")
+    
+    p.add_argument("--eval-freq", type=int, default=30000)
 
     # Логи/нормализация
     p.add_argument("--tb-log", type=str, default="./tb_logs")

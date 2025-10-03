@@ -161,7 +161,7 @@ class MultiTaskDispatchEnv(gym.Env):
             for task_id in stage:
                 task_idx = self._name2idx[task_id]
                 task = self.tasks[task_idx]
-                task.set_curriculum_stage(stage)
+                task.set_curriculum_stage(stage[task_id])
             return                
         for t in self.selected_tasks(task_id):
             t.set_curriculum_stage(stage)
