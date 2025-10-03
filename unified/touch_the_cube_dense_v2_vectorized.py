@@ -377,16 +377,24 @@ def _make_single_env(args, env_builder, seed_offset: int, train_mode: bool):
     return _thunk
 
 
-def make_vec_env_train(args, env_builder, vec_monitor_keywords):
+import json
+
+def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
     thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
     if args.normalize:
-        if args.resume:
+        if resume:
             p = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
         else:
             venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
     venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
+    if resume:
+        meta_path = os.path.join(args.ckpt_path, "meta.json")
+        with open(meta_path, "w") as f:
+            json_data = json.load(f)
+            curriculum = json_data["curriculum_stage"]
+            venv.env_method("set_curriculum_stage", curriculum)
     return venv
 
 
@@ -394,7 +402,7 @@ import os
 
 
 
-def make_env_demo(args, env_builder, clone_from=None):
+def make_env_demo(args, env_builder, clone_from=None, resume=False):
     """
     Собирает одиночную env для демо/вьюера.
     - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
@@ -415,15 +423,21 @@ def make_env_demo(args, env_builder, clone_from=None):
     if pv_task and MultiTaskDispatchEnv is not None and isinstance(env, MultiTaskDispatchEnv):
         env.set_view_task(pv_task)  # теперь reset/step будут всегда этой задачи, и .base станет доступен для viewer
 
+    if (clone_from is not None) and resume:
+        raise Exception()
+
     # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
         venv = DummyVecEnv([lambda: env])
         vecnorm_path = ""
         # if args.resume:
-        #     vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
+        #     
 
         if clone_from is not None:
             venv = clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
+        elif resume:
+            vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
+            venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=True)
         else:
             raise Exception()
         # лог полезных info (в т.ч. 'task' для пер-тасковых метрик)
@@ -606,11 +620,11 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
 
 def demo_sac_her(args, env_builder,):
-    env = make_env_demo(args, env_builder)
+    env = make_env_demo(args, env_builder, resume=True)
     model = SAC.load(args.model_path, env=env)  # для HER грузим с env
 
     # корректное извлечение базовой среды для viewer
-    inner, is_vec =first_inner_env(env)     # может быть Monitor/VecMonitor
+    inner, is_vec = first_inner_env(env)     # может быть Monitor/VecMonitor
     base = unwrap_to_base(inner)             # снимаем обёртки → TouchCube3DOF
 
     step_wall = args.slowdown * (base.dt * base.substeps)
