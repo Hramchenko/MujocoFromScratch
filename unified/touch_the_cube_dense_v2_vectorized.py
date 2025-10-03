@@ -445,11 +445,74 @@ def make_env_demo(args, env_builder, clone_from=None):
 
 
 
+def save_vecnorm_strict(env, path: str):
+    """
+    Сохраняет VecNormalize-статистики. Если VecNormalize не найден — бросает RuntimeError.
+    """
+    vn = env
+    if not isinstance(vn, VecNormalize):
+        # возможен VecMonitor(VecNormalize(DummyVecEnv))
+        vn = getattr(env, "venv", None)
+    if not isinstance(vn, VecNormalize):
+        raise RuntimeError("VecNormalize not found in env stack; cannot save normalization stats")
+    vn.save(path)
 
+def load_vecnorm_strict(base_venv, path: str, *, freeze_stats: bool) -> VecNormalize:
+    """
+    Жёсткая загрузка VecNormalize из 'path'. Если файла нет или что-то пошло не так — ошибка.
+    Возвращает VecNormalize, обёрнутый вокруг base_venv.
+    """
+    if not os.path.exists(path):
+        raise RuntimeError(f"VecNormalize file not found: {path}")
+    venv = VecNormalize.load(path, base_venv)
+    if freeze_stats:
+        venv.training = False
+        venv.norm_reward = False
+        # если Dict-obs: нормализуем только те ключи, для которых есть статы
+        if isinstance(venv.obs_rms, dict):
+            venv.norm_obs_keys = (["observation"] if "observation" in venv.obs_rms
+                                  else list(venv.obs_rms.keys()))
+    return venv
 
 # ======================== Периодический viewer во время обучения ========================
 import mujoco
 from model_viewer import *
+
+def save_model_builder(args, env, model):
+    def save_model(ckpt_path):
+        model_path = os.path.join(ckpt_path, "model.zip")
+        model.save(model_path)
+        print(f"[train] saved model: {model_path}")
+        if args.normalize:
+            vecnorm_path = os.path.join(ckpt_path, "vecnorm.pt")
+            save_vecnorm_strict(env, vecnorm_path)
+            print(f"[train] saved VecNormalize: {vecnorm_path}")
+    return save_model
+
+def save_training_builder(args, env, model):
+    save_model = save_model_builder(args, env, model)
+    def save_training(ckpt_path):
+        save_model(ckpt_path)
+
+        if args.save_replay_buffer:
+            replay_buffer_path = os.path.join(ckpt_path, "replay_buffer.zip")
+            model.save_replay_buffer(replay_buffer_path)
+            print(f"[train] saved replay buffer: {replay_buffer_path}")
+
+        meta_path = os.path.join(ckpt_path, "meta.json")
+        curriculum = env.env_method("get_curriculum_stage")
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+
+        meta = {
+            "timestamp": stamp,
+            "num_timesteps": model.num_timesteps,
+            "curriculum_stage": curriculum,
+        }
+
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2)
+
+    return save_training
 
 
 
@@ -527,7 +590,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     callback_list: List[BaseCallback] = [
         curriculum_callback,
         SuccessMetricsCallback(window=args.stats_window_size),
-        MultiTaskSuccessCallback(window=args.stats_window_size, print_every=100),
+        MultiTaskSuccessCallback(window=args.stats_window_size, print_every=100),        
     ]
 
     # Периодический viewer
@@ -546,17 +609,16 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
         )
         callback_list.append(pv_cb)
 
+    save_training = save_training_builder(args, env, model)
 
     # периодическое сохранение
-    if args.ckpt_every > 0:
+    if args.save_every > 0:
         callback_list.append(CheckpointEverythingCallback(
+            save_model_fn=save_training,
             ckpt_dir=args.ckpt_dir,
-            save_every=args.ckpt_every,
-            save_buffer=True,   # можно поставить False, если буфер огромный
+            save_every=args.save_every,
             verbose=1,
         ))
-
-
 
     # Оценка/валидация: отдельная env с теми же VecNormalize статами; логирует eval/success_rate.
     #eval_env = make_env_demo(args)
@@ -578,17 +640,9 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
                 tb_log_name=args.tb_name,
                 callback=callback_list,
                 log_interval=args.log_interval)
-    model.save(args.model_path)
-    print(f"[train] saved model: {args.model_path}")
+    save_training(os.path.join(args.ckpt_dir, "last"))
 
-    if args.normalize and isinstance(env, VecNormalize):
-        env.save(args.vecnorm_path)
-        print(f"[train] saved VecNormalize: {args.vecnorm_path}")
 
-    if args.save_replay_buffer:
-        rb_path = args.replay_buffer_path
-        model.save_replay_buffer(rb_path)
-        print(f"[train] saved replay buffer: {rb_path}")
 
 
 def demo_sac_her(args, env_builder,):
@@ -631,7 +685,7 @@ def build_argparser():
 
     p.add_argument("--ckpt-dir", type=str, default="./checkpoints",
                 help="Папка для периодических чекпойнтов")
-    p.add_argument("--ckpt-every", type=int, default=50000,
+    p.add_argument("--save-every", type=int, default=50000,
                 help="Сохранять чекпойнт каждые N шагов обучения (0 = выкл)")
     p.add_argument("--resume", action="store_true",
                 help="Продолжить обучение из чекпойнта (--ckpt-path или последний в --ckpt-dir)")
