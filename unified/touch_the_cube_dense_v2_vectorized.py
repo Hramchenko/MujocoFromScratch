@@ -497,11 +497,10 @@ def save_training_builder(args, env, model):
 def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywords=None):
     
 
-    env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords)
+    env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=args.resume)
 
     # 2) если резюмируем — подхватим последний чекпойнт
     ckpt_path = args.ckpt_path or ( _latest_ckpt(args.ckpt_dir) if args.resume else "" )
-    resume = bool(args.resume and ckpt_path)
 
     # # если normalize включён — загрузим соответствующие статы, чтобы размеры/масштабы совпали
     # if resume and args.normalize:
@@ -511,7 +510,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     #     env = load_vecnorm_if_any(env, vn_candidate)
 
     # 3) модель
-    if resume:
+    if args.resume:
         print(f"[train] resume from {ckpt_path}")
         model = SAC.load(ckpt_path, env=env, tensorboard_log=args.tb_log, print_system_info=False)
         if args.resume_buffer:
