@@ -102,6 +102,7 @@ class MultiTaskSuccessCallback(BaseCallback):
         self.window = max(1, int(window))
         self.print_every = int(print_every)
         self._buffers = defaultdict(lambda: deque(maxlen=self.window))
+        self._curriculum_stages = defaultdict(lambda: 0)
         self._ep_counter = 0
 
     def _on_step(self) -> bool:
@@ -119,6 +120,10 @@ class MultiTaskSuccessCallback(BaseCallback):
             is_success = info.get("is_success", None)
             if is_success is None:
                 continue
+            stage = info["stage"]
+            if self._curriculum_stages[task] != stage:
+                self._buffers[task].clear()
+                self._curriculum_stages[task] = stage
             self._buffers[task].append(1 if bool(is_success) else 0)
             self._ep_counter += 1
 
