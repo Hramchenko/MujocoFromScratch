@@ -71,16 +71,16 @@ def step_robust(env, act) -> Tuple[Any, dict, bool]:
         return obs, (info or {}), bool(term or trunc)
 
 # # --- общий хелпер для клонирования нормализации (train -> eval/demo) ---
-# def clone_vecnorm_stats(train_env, eval_venv, freeze_stats):
-#     from stable_baselines3.common.vec_env import VecNormalize
-#     import tempfile
-#     if not isinstance(train_env, VecNormalize):
-#         raise Exception()
-#     with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
-#         train_env.save(tmp.name)
-#         eval_venv = VecNormalize.load(tmp.name, eval_venv)
-#     postprocess_vecnorm_loading(eval_venv, freeze_stats)
-#     return eval_venv
+def clone_vecnorm_stats_wfile(train_env, eval_venv, freeze_stats):
+    from stable_baselines3.common.vec_env import VecNormalize
+    import tempfile
+    if not isinstance(train_env, VecNormalize):
+        raise Exception()
+    with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
+        train_env.save(tmp.name)
+        eval_venv = VecNormalize.load(tmp.name, eval_venv)
+    postprocess_vecnorm_loading(eval_venv, freeze_stats)
+    return eval_venv
 
 from copy import deepcopy
 
@@ -94,6 +94,7 @@ def clone_vecnorm_stats(env: VecEnv, eval_env: VecEnv, freeze_stats) -> None:
     """
     env_tmp, eval_env_tmp = env, eval_env
     copied = False
+    parent = eval_env
     while isinstance(env_tmp, VecEnvWrapper):
         assert type(env_tmp) == type(eval_env_tmp), (
             f"Error type of env_tmp({type(env_tmp)}) != type of eval_env_tmp({type(eval_env_tmp)})"
@@ -111,12 +112,14 @@ def clone_vecnorm_stats(env: VecEnv, eval_env: VecEnv, freeze_stats) -> None:
                 "This is probably due to the training env not being wrapped the same way as the evaluation env. "
                 f"Training env type: {env_tmp}."
             )
-            # Only synchronize if observation normalization exists
-            if hasattr(env_tmp, "obs_rms"):
-                eval_env_tmp.obs_rms = deepcopy(env_tmp.obs_rms)
-            eval_env_tmp.ret_rms = deepcopy(env_tmp.ret_rms)
-            postprocess_vecnorm_loading(eval_env, freeze_stats)
+            # # Only synchronize if observation normalization exists
+            # if hasattr(env_tmp, "obs_rms"):
+            #     eval_env_tmp.obs_rms = deepcopy(env_tmp.obs_rms)
+            # eval_env_tmp.ret_rms = deepcopy(env_tmp.ret_rms)
+            # postprocess_vecnorm_loading(eval_env, freeze_stats)
+            parent.venv = clone_vecnorm_stats_wfile(env_tmp, eval_env_tmp.venv, freeze_stats)
             copied = True
+        parent = eval_env_tmp
         env_tmp = env_tmp.venv
         eval_env_tmp = eval_env_tmp.venv
     if not copied:

@@ -326,6 +326,7 @@ class TouchCubeHER_Shaped(gym.Env):
         info["term_success"] = bool(term_success)
         info["term_base"] = bool(term_base)
         info["truncated"] = bool(trunc)
+        info["stage"] = self.stage
 
         done_now = bool(term or trunc)
         if done_now:
