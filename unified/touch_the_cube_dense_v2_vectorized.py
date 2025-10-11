@@ -389,7 +389,7 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
             p = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
         else:
-            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
+            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=0.999, norm_obs_keys=["observation"])
     venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
     if resume:
         meta_path = os.path.join(args.ckpt_path, "meta.json")
@@ -447,7 +447,7 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
         vecnorm_path = ""
         # if args.resume:
 
-        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
+        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0,  gamma=0.999, norm_obs_keys=["observation"])
         venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
 
         if clone_from is not None:
@@ -635,7 +635,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     eval_env = make_env_demo(args, env_builder=env_builder, clone_from=env, vec_monitor_keywords=vec_monitor_keywords)
     eval_cb = EvalCallbackOrig(
         eval_env=eval_env,#_single_env_factory_for_viewer(train_mode=False)(),
-        n_eval_episodes=10,
+        n_eval_episodes=100,
         eval_freq=args.eval_freq, #max(10_000, train_freq_steps),
         deterministic=True,
         render=False,

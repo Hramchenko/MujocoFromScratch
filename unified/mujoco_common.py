@@ -92,6 +92,8 @@ def clone_vecnorm_stats(env: VecEnv, eval_env: VecEnv, freeze_stats) -> None:
     :param env: Training env
     :param eval_env: Environment used for evaluation.
     """
+    if isinstance(env, VecNormalize):
+        raise Exception()
     env_tmp, eval_env_tmp = env, eval_env
     copied = False
     parent = eval_env
@@ -118,6 +120,7 @@ def clone_vecnorm_stats(env: VecEnv, eval_env: VecEnv, freeze_stats) -> None:
             # eval_env_tmp.ret_rms = deepcopy(env_tmp.ret_rms)
             # postprocess_vecnorm_loading(eval_env, freeze_stats)
             parent.venv = clone_vecnorm_stats_wfile(env_tmp, eval_env_tmp.venv, freeze_stats)
+            postprocess_vecnorm_loading(parent.venv, freeze_stats)
             copied = True
         parent = eval_env_tmp
         env_tmp = env_tmp.venv
@@ -156,7 +159,7 @@ def postprocess_vecnorm_loading(venv, freeze_stats):
         if not hasattr(venv, "training") or not hasattr(venv, "norm_reward"):
             raise Exception
         venv.training = False
-        venv.norm_reward = False
+        #venv.norm_reward = False
 
 
 
