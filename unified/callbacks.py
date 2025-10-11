@@ -802,6 +802,11 @@ class EvalCallbackOrig(EventCallback):
                         "and warning above."
                     ) from e
 
+            curriculum_stage = self.training_env.env_method("get_curriculum_stage")
+            from mujoco_common import clone_vecnorm_stats, is_veclike_env
+            if is_veclike_env(self.training_env):
+                curriculum_stage = curriculum_stage[0]
+            self.eval_env.env_method("set_curriculum_stage", curriculum_stage)
             # Reset success rate buffer
             self._is_success_buffer = []
 
@@ -845,6 +850,7 @@ class EvalCallbackOrig(EventCallback):
                 print(f"Eval num_timesteps={self.num_timesteps}, " f"episode_reward={mean_reward:.2f} +/- {std_reward:.2f}")
                 print(f"Episode length: {mean_ep_length:.2f} +/- {std_ep_length:.2f}")
             # Add to current Logger
+            self.logger.record("eval/curriculum", curriculum_stage)
             self.logger.record("eval/mean_reward", float(mean_reward))
             self.logger.record("eval/mean_ep_length", mean_ep_length)
 
