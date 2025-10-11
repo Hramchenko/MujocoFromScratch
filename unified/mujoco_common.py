@@ -9,7 +9,7 @@ from gymnasium import spaces
 
 from stable_baselines3 import SAC, HerReplayBuffer
 from stable_baselines3.common.vec_env import (
-    DummyVecEnv, SubprocVecEnv, VecEnv, VecNormalize, VecMonitor
+    DummyVecEnv, SubprocVecEnv, VecEnv, VecNormalize, VecMonitor, VecEnvWrapper
 )
 from stable_baselines3.common.callbacks import BaseCallback, EvalCallback
 from stable_baselines3.common.monitor import Monitor
@@ -70,17 +70,57 @@ def step_robust(env, act) -> Tuple[Any, dict, bool]:
         obs, r, term, trunc, info = env.step(act)
         return obs, (info or {}), bool(term or trunc)
 
-# --- общий хелпер для клонирования нормализации (train -> eval/demo) ---
-def clone_vecnorm_stats(train_env, eval_venv, freeze_stats):
-    from stable_baselines3.common.vec_env import VecNormalize
-    import tempfile
-    if not isinstance(train_env, VecNormalize):
-        return eval_venv
-    with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
-        train_env.save(tmp.name)
-        eval_venv = VecNormalize.load(tmp.name, eval_venv)
-    postprocess_vecnorm_loading(eval_venv, freeze_stats)
-    return eval_venv
+# # --- общий хелпер для клонирования нормализации (train -> eval/demo) ---
+# def clone_vecnorm_stats(train_env, eval_venv, freeze_stats):
+#     from stable_baselines3.common.vec_env import VecNormalize
+#     import tempfile
+#     if not isinstance(train_env, VecNormalize):
+#         raise Exception()
+#     with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
+#         train_env.save(tmp.name)
+#         eval_venv = VecNormalize.load(tmp.name, eval_venv)
+#     postprocess_vecnorm_loading(eval_venv, freeze_stats)
+#     return eval_venv
+
+from copy import deepcopy
+
+def clone_vecnorm_stats(env: VecEnv, eval_env: VecEnv, freeze_stats) -> None:
+    """
+    Synchronize the normalization statistics of an eval environment and train environment
+    when they are both wrapped in a ``VecNormalize`` wrapper.
+
+    :param env: Training env
+    :param eval_env: Environment used for evaluation.
+    """
+    env_tmp, eval_env_tmp = env, eval_env
+    copied = False
+    while isinstance(env_tmp, VecEnvWrapper):
+        assert type(env_tmp) == type(eval_env_tmp), (
+            f"Error type of env_tmp({type(env_tmp)}) != type of eval_env_tmp({type(eval_env_tmp)})"
+        )
+        assert isinstance(eval_env_tmp, VecEnvWrapper), (
+            "Error while synchronizing normalization stats: expected the eval env to be "
+            f"a VecEnvWrapper but got {eval_env_tmp} instead. "
+            "This is probably due to the training env not being wrapped the same way as the evaluation env. "
+            f"Training env type: {env_tmp}."
+        )
+        if isinstance(env_tmp, VecNormalize):
+            assert isinstance(eval_env_tmp, VecNormalize), (
+                "Error while synchronizing normalization stats: expected the eval env to be "
+                f"a VecNormalize but got {eval_env_tmp} instead. "
+                "This is probably due to the training env not being wrapped the same way as the evaluation env. "
+                f"Training env type: {env_tmp}."
+            )
+            # Only synchronize if observation normalization exists
+            if hasattr(env_tmp, "obs_rms"):
+                eval_env_tmp.obs_rms = deepcopy(env_tmp.obs_rms)
+            eval_env_tmp.ret_rms = deepcopy(env_tmp.ret_rms)
+            postprocess_vecnorm_loading(eval_env, freeze_stats)
+            copied = True
+        env_tmp = env_tmp.venv
+        eval_env_tmp = eval_env_tmp.venv
+    if not copied:
+        raise Exception()
 
 
 def save_vecnorm_strict(env, path: str):
@@ -100,6 +140,7 @@ def load_vecnorm_strict(base_venv, path: str, *, freeze_stats: bool) -> VecNorma
     Жёсткая загрузка VecNormalize из 'path'. Если файла нет или что-то пошло не так — ошибка.
     Возвращает VecNormalize, обёрнутый вокруг base_venv.
     """
+    raise Exception()
     if not os.path.exists(path):
         raise RuntimeError(f"VecNormalize file not found: {path}")
     venv = VecNormalize.load(path, base_venv)
@@ -109,35 +150,11 @@ def load_vecnorm_strict(base_venv, path: str, *, freeze_stats: bool) -> VecNorma
 
 def postprocess_vecnorm_loading(venv, freeze_stats):
     if freeze_stats:
+        if not hasattr(venv, "training") or not hasattr(venv, "norm_reward"):
+            raise Exception
         venv.training = False
         venv.norm_reward = False
 
-
-
-# # --- строгий restore: либо clone_from, либо файл path; иначе ошибка ---
-# def restore_vecnorm_or_fail(base_venv, *, clone_from=None, path: str,
-#                             freeze_stats: bool, norm_obs_keys=("observation",)) -> VecNormalize:
-#     """
-#     Оборачивает base_venv в VecNormalize с корректными статистиками.
-#     Порядок:
-#       1) если clone_from — клонируем из тренировочного VecNormalize;
-#       2) иначе грузим из path (файл .pkl должен существовать);
-#       3) при freeze_stats=True — venv.training=False, norm_reward=False.
-#     Если ничего не удалось — RuntimeError.
-#     """
-#     if clone_from is not None:
-#         if not isinstance(clone_from, VecNormalize):
-#             raise RuntimeError("clone_from must be a VecNormalize instance")
-#         with tempfile.NamedTemporaryFile(suffix=".pkl", delete=True) as tmp:
-#             clone_from.save(tmp.name)
-#             venv = VecNormalize.load(tmp.name, base_venv)
-#     else:
-#         if not os.path.exists(path):
-#             raise RuntimeError(f"VecNormalize file not found: {path}")
-#         venv = VecNormalize.load(path, base_venv)
-#     postprocess_vecnorm_loading(venv, freeze_stats)
-
-#     return venv
 
 
 

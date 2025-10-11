@@ -425,7 +425,7 @@ def main():
 
         train_sac_her(args, env_builder, curriculum_callback=curriculum, vec_monitor_keywords=("is_success", "distance", "task"))   # используем реализацию из базового файла
     if args.demo_episodes > 0:
-        demo_sac_her(args, env_builder)
+        demo_sac_her(args, env_builder, vec_monitor_keywords=("is_success", "distance", "task"))
 
 if __name__ == "__main__":
     main()

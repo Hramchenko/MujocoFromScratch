@@ -384,6 +384,7 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
     if args.normalize:
         if resume:
+            raise Exception()
             p = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
         else:
@@ -402,7 +403,7 @@ import os
 
 
 
-def make_env_demo(args, env_builder, clone_from=None, resume=False):
+def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False):
     """
     Собирает одиночную env для демо/вьюера.
     - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
@@ -410,40 +411,59 @@ def make_env_demo(args, env_builder, clone_from=None, resume=False):
     - Иначе: обычный Monitor.
     """
     # 1) Создаём "сырую" среду (без VecNormalize/Monitor)
-    env = _make_single_env(args, env_builder, seed_offset=0, train_mode=False)()
 
-    # 2) Если это MultiTaskDispatchEnv и пользователь задал конкретную задачу для показа — фиксируем её
-    pv_task = getattr(args, "pv_task", "")
-    try:
-        # импорт здесь, чтобы функция не зависела жёстко от порядка импорта модулей
-        from multitask_dispatching import MultiTaskDispatchEnv  # или оттуда, где объявлен класс
-    except Exception:
-        MultiTaskDispatchEnv = None  # fallback: просто пропустим фиксацию
+    if vec_monitor_keywords is None:
+        raise Exception()
 
-    if pv_task and MultiTaskDispatchEnv is not None and isinstance(env, MultiTaskDispatchEnv):
-        env.set_view_task(pv_task)  # теперь reset/step будут всегда этой задачи, и .base станет доступен для viewer
+    def make_demo_env_():
+
+
+
+        env = _make_single_env(args, env_builder, seed_offset=0, train_mode=False)()
+        if env is None:
+            raise Exception()
+
+        # 2) Если это MultiTaskDispatchEnv и пользователь задал конкретную задачу для показа — фиксируем её
+        pv_task = getattr(args, "pv_task", "")
+        try:
+            # импорт здесь, чтобы функция не зависела жёстко от порядка импорта модулей
+            from multitask_dispatching import MultiTaskDispatchEnv  # или оттуда, где объявлен класс
+        except Exception:
+            MultiTaskDispatchEnv = None  # fallback: просто пропустим фиксацию
+
+        if pv_task and MultiTaskDispatchEnv is not None and isinstance(env, MultiTaskDispatchEnv):
+            env.set_view_task(pv_task)  # теперь reset/step будут всегда этой задачи, и .base станет доступен для viewer
+        return env
 
     if (clone_from is not None) and resume:
         raise Exception()
 
+
+
     # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
-        venv = DummyVecEnv([lambda: env])
+        venv = DummyVecEnv([make_demo_env_])
         vecnorm_path = ""
         # if args.resume:
-        #     
+
+        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, norm_obs_keys=["observation"])
+        venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
 
         if clone_from is not None:
-            venv = clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
+            clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
         elif resume:
+            raise Exception()
             vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=True)
         else:
             raise Exception()
         # лог полезных info (в т.ч. 'task' для пер-тасковых метрик)
-        venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
+        #venv = VecMonitor(venv, info_keywords=("is_success", "distance", "task"))
+        if venv is None:
+            raise Exception()
         return venv
 
+    raise Exception()
     # 4) Без нормализации — одиночный Monitor
     return Monitor(env, info_keywords=("is_success", "distance", "task"))
 
@@ -571,8 +591,12 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
     # Периодический viewer
     
-    def _single_env_factory_for_viewer(train_mode=False):
-        return _make_single_env(args, env_builder, seed_offset=12345, train_mode=train_mode)
+    def _single_env_factory_for_viewer(clone_from):
+        demo_env = make_env_demo(args, env_builder=env_builder, clone_from=clone_from, vec_monitor_keywords=vec_monitor_keywords)
+        return demo_env
+
+
+
 
     if args.pv_enabled:
         pv_cb = PeriodicViewerCallback(
@@ -597,15 +621,26 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
         ))
 
     # Оценка/валидация: отдельная env с теми же VecNormalize статами; логирует eval/success_rate.
-    eval_cb = EvalCallback(
-        make_single_env_fn=_single_env_factory_for_viewer,
-        use_normalization=args.normalize,
+    # eval_cb = EvalCallbackMy(
+    #     make_single_env_fn=_single_env_factory_for_viewer,
+    #     use_normalization=args.normalize,
+    #     n_eval_episodes=10,
+    #     eval_freq=args.eval_freq, #max(10_000, train_freq_steps),
+    #     deterministic=True,
+    #     render=False,
+    #     verbose=1
+    # )
+
+    eval_env = make_env_demo(args, env_builder=env_builder, clone_from=env, vec_monitor_keywords=vec_monitor_keywords)
+    eval_cb = EvalCallbackOrig(
+        eval_env=eval_env,#_single_env_factory_for_viewer(train_mode=False)(),
         n_eval_episodes=10,
         eval_freq=args.eval_freq, #max(10_000, train_freq_steps),
         deterministic=True,
         render=False,
         verbose=1
     )
+    
     callback_list.append(eval_cb)
 
     # log_interval — для off-policy: "эпизодов между логами" (реже печатать таблицу).
@@ -618,8 +653,8 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
 
 
-def demo_sac_her(args, env_builder,):
-    env = make_env_demo(args, env_builder, resume=True)
+def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
+    env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
     model = SAC.load(args.model_path, env=env)  # для HER грузим с env
 
     # корректное извлечение базовой среды для viewer
@@ -774,7 +809,7 @@ def main():
     if args.train_steps > 0:
         train_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
     if args.demo_episodes > 0:
-        demo_sac_her(args, env_builder=env_builder)
+        demo_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
 
 
 # ---------- дефолтная фабрика обёртки задачи (оставляет прежнее поведение) ----------

@@ -25,18 +25,23 @@ class PeriodicViewerCallback(BaseCallback):
 
     def _run_viewer_once(self):
         # 1) одиночная демо-среда (с Monitor внутри)
-        base_single = self.make_single_env_fn(train_mode=False)()
-        # 2) при необходимости подключаем VecNormalize со статами тренировки
-        if self.normalize:
-            demo_env = DummyVecEnv([lambda: base_single])
-            #demo_env = self._clone_vecnorm_stats(self.training_env, demo_env)
-            demo_env = clone_vecnorm_stats(self.training_env, demo_env, freeze_stats=True)
-            demo_env = VecMonitor(demo_env, info_keywords=("is_success", "distance"))
-            env_for_policy = demo_env
-            inner, _ = first_inner_env(demo_env)
-        else:
-            env_for_policy = base_single
-            inner = base_single
+        # base_single = self.make_single_env_fn(train_mode=False)()
+        # # 2) при необходимости подключаем VecNormalize со статами тренировки
+        # if self.normalize:
+        #     demo_env = DummyVecEnv([lambda: base_single])
+        #     #demo_env = self._clone_vecnorm_stats(self.training_env, demo_env)
+        #     demo_env = clone_vecnorm_stats(self.training_env, demo_env, freeze_stats=True)
+        #     demo_env = VecMonitor(demo_env, info_keywords=("is_success", "distance"))
+        #     env_for_policy = demo_env
+        #     inner, _ = first_inner_env(demo_env)
+        # else:
+        #     env_for_policy = base_single
+        #     inner = base_single
+
+        env_for_policy = self.make_single_env_fn(self.training_env)
+        inner, _ = first_inner_env(env_for_policy)
+
+
 
         # 3) выставим стадию куррикулама
         try:
