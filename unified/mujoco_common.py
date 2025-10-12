@@ -141,25 +141,34 @@ def save_vecnorm_strict(env, path: str):
         raise RuntimeError("VecNormalize not found in env stack; cannot save normalization stats")
     vn.save(path)
 
-def load_vecnorm_strict(base_venv, path: str, *, freeze_stats: bool) -> VecNormalize:
+def load_vecnorm_strict(env, path: str, *, freeze_stats: bool) -> VecNormalize:
     """
     Жёсткая загрузка VecNormalize из 'path'. Если файла нет или что-то пошло не так — ошибка.
     Возвращает VecNormalize, обёрнутый вокруг base_venv.
     """
-    raise Exception()
+    
     if not os.path.exists(path):
         raise RuntimeError(f"VecNormalize file not found: {path}")
-    venv = VecNormalize.load(path, base_venv)
-    postprocess_vecnorm_loading(venv, freeze_stats)
-    return venv    
+    vn = env
+    parent = None
+    if not isinstance(vn, VecNormalize):
+        vn = getattr(env, "venv", None)
+        parent = env
+    if not isinstance(vn, VecNormalize):
+        raise RuntimeError("VecNormalize not found in env stack; cannot save normalization stats")
+    v = VecNormalize.load(path, vn.venv)
+    postprocess_vecnorm_loading(v, freeze_stats)
+    if parent is not None:
+        return parent
+    return v
+    
 
 
 def postprocess_vecnorm_loading(venv, freeze_stats):
     if freeze_stats:
-        if not hasattr(venv, "training") or not hasattr(venv, "norm_reward"):
+        if not hasattr(venv, "training"):
             raise Exception
         venv.training = False
-        #venv.norm_reward = False
 
 
 

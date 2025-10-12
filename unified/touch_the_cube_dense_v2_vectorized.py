@@ -384,18 +384,18 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
     thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
     if args.normalize:
-        if resume:
-            raise Exception()
-            p = os.path.join(args.ckpt_path, "vecnorm.pt")
-            venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
-        else:
-            venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=0.999, norm_obs_keys=["observation"])
+        venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=0.999, norm_obs_keys=["observation"])
     venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
     if resume:
+        if args.normalize:
+            p = os.path.join(args.ckpt_path, "vecnorm.pt")
+            venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
         meta_path = os.path.join(args.ckpt_path, "meta.json")
-        with open(meta_path, "w") as f:
+        with open(meta_path, "r") as f:
             json_data = json.load(f)
             curriculum = json_data["curriculum_stage"]
+            if isinstance(curriculum, list):
+                curriculum = curriculum[0]
             venv.env_method("set_curriculum_stage", curriculum)
     return venv
 
@@ -453,7 +453,6 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
         if clone_from is not None:
             clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
         elif resume:
-            raise Exception()
             vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=True)
         else:
@@ -532,8 +531,12 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
     # 3) модель
     if args.resume:
+
+        if args.normalize:
+            env = load_vecnorm_strict(env, os.path.join(ckpt_path, "vecnorm.pt"), freeze_stats=False)
+
         print(f"[train] resume from {ckpt_path}")
-        model = SAC.load(ckpt_path, env=env, tensorboard_log=args.tb_log, print_system_info=False)
+        model = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
         if args.resume_buffer:
             # replay_buffer_step_*.pkl
             tag = os.path.basename(ckpt_path).replace("model_", "").replace(".zip", "")
@@ -655,7 +658,10 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
 
 def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
-    env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
+    #env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
+
+    env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=args.resume)
+
     model = SAC.load(args.model_path, env=env)  # для HER грузим с env
 
     # корректное извлечение базовой среды для viewer
