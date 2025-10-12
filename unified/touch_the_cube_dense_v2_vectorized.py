@@ -210,22 +210,22 @@ class TouchCubeHER_Shaped(gym.Env):
         episode = self.base._episode_idx
         # куррикулум спауна цели
 
-        # if episode < 500:
-        #     yaw = rng.uniform(-np.deg2rad(60), np.deg2rad(60))
-        #     r   = rng.uniform(0.30, 0.50)
-        #     z   = 0.08
-        # elif episode < 1500:
-        #     yaw = rng.uniform(-np.deg2rad(120), np.deg2rad(120))
-        #     r   = rng.uniform(0.25, 0.55)
-        #     z   = rng.uniform(0.07, 0.09)
-        # else:
-        #     yaw = rng.uniform(-math.pi, math.pi)
-        #     r   = rng.uniform(0.25, 0.55)
-        #     z   = rng.uniform(0.06, 0.10)
+        if self.stage == 0:
+            yaw = rng.uniform(-np.deg2rad(60), np.deg2rad(60))
+            r   = rng.uniform(0.30, 0.50)
+            z   = 0.08
+        elif self.stage == 1:
+            yaw = rng.uniform(-np.deg2rad(120), np.deg2rad(120))
+            r   = rng.uniform(0.25, 0.55)
+            z   = rng.uniform(0.07, 0.09)
+        else:
+            yaw = rng.uniform(-math.pi, math.pi)
+            r   = rng.uniform(0.25, 0.55)
+            z   = rng.uniform(0.06, 0.10)
 
-        yaw = rng.uniform(-np.deg2rad(30), np.deg2rad(30))
-        r   = rng.uniform(0.35, 0.45)
-        z   = 0.08
+        # yaw = rng.uniform(-np.deg2rad(30), np.deg2rad(30))
+        # r   = rng.uniform(0.35, 0.45)
+        # z   = 0.08
 
         x, y  = r * math.cos(yaw), r * math.sin(yaw)
         cube_pos = (x, y, z)        
@@ -407,7 +407,7 @@ import os
 
 
 
-def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False):
+def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False, ckpt_path=None):
     """
     Собирает одиночную env для демо/вьюера.
     - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
@@ -415,6 +415,11 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
     - Иначе: обычный Monitor.
     """
     # 1) Создаём "сырую" среду (без VecNormalize/Monitor)
+
+    ckpt_path_ = ckpt_path
+    if ckpt_path_ is None:
+        ckpt_path_ = args.ckpt_path
+
 
     if vec_monitor_keywords is None:
         raise Exception()
@@ -447,7 +452,7 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
     # 3) Нормализация (если нужна) — всегда через VecEnv-обёртку
     if args.normalize:
         venv = DummyVecEnv([make_demo_env_])
-        vecnorm_path = ""
+        #vecnorm_path = ""
         # if args.resume:
 
         venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0,  gamma=0.999, norm_obs_keys=["observation"])
@@ -456,9 +461,9 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
         if clone_from is not None:
             clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
         elif resume:
-            vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
+            vecnorm_path = os.path.join(ckpt_path_, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=True)
-            restore_curriculum_stage(args.ckpt_path, venv)
+            restore_curriculum_stage(ckpt_path_, venv)
         else:
             raise Exception()
         # лог полезных info (в т.ч. 'task' для пер-тасковых метрик)
@@ -479,7 +484,7 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
 import mujoco
 from model_viewer import *
 
-def save_model_builder(args, env, model):
+def save_model_builder(args, env, model, env_builder, vec_monitor_keywords):
     def save_model(ckpt_path):
         model_path = os.path.join(ckpt_path, "model.zip")
         model.save(model_path)
@@ -488,10 +493,17 @@ def save_model_builder(args, env, model):
             vecnorm_path = os.path.join(ckpt_path, "vecnorm.pt")
             save_vecnorm_strict(env, vecnorm_path)
             print(f"[train] saved VecNormalize: {vecnorm_path}")
+
+
+
+
+        
+
+        
     return save_model
 
-def save_training_builder(args, env, model):
-    save_model = save_model_builder(args, env, model)
+def save_training_builder(args, env, model, env_builder, vec_monitor_keywords):
+    save_model = save_model_builder(args, env, model, env_builder, vec_monitor_keywords)
     def save_training(ckpt_path):
         save_model(ckpt_path)
 
@@ -512,6 +524,19 @@ def save_training_builder(args, env, model):
 
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=2)
+
+        print("Evaluation on saving...")
+        print("Original model")
+        rate_orig = evaluate_model(env, model)
+        print("Restored model")
+
+        vecnorm_path = os.path.join(ckpt_path, "vecnorm.pt")
+        env_ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path)
+        model_ = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
+        rate_restored = evaluate_model(env_, model_)            
+        if 3*rate_restored < rate_orig:
+            print("Warn")
+            env__ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path)
 
     return save_training
 
@@ -617,7 +642,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
         )
         callback_list.append(pv_cb)
 
-    save_training = save_training_builder(args, env, model)
+    save_training = save_training_builder(args, env, model, env_builder, vec_monitor_keywords)
 
     # периодическое сохранение
     if args.save_every > 0:
@@ -628,21 +653,11 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
             verbose=1,
         ))
 
-    # Оценка/валидация: отдельная env с теми же VecNormalize статами; логирует eval/success_rate.
-    # eval_cb = EvalCallbackMy(
-    #     make_single_env_fn=_single_env_factory_for_viewer,
-    #     use_normalization=args.normalize,
-    #     n_eval_episodes=10,
-    #     eval_freq=args.eval_freq, #max(10_000, train_freq_steps),
-    #     deterministic=True,
-    #     render=False,
-    #     verbose=1
-    # )
 
     eval_env = make_env_demo(args, env_builder=env_builder, clone_from=env, vec_monitor_keywords=vec_monitor_keywords)
     eval_cb = EvalCallbackOrig(
         eval_env=eval_env,#_single_env_factory_for_viewer(train_mode=False)(),
-        n_eval_episodes=100,
+        n_eval_episodes=30,
         eval_freq=args.eval_freq, #max(10_000, train_freq_steps),
         deterministic=True,
         render=False,
@@ -667,40 +682,7 @@ def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
 
     model = SAC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
 
-    _is_success_buffer = []
-    def _log_success_callback(locals_: dict[str, Any], globals_: dict[str, Any]) -> None:
-        """
-        Callback passed to the  ``evaluate_policy`` function
-        in order to log the success rate (when applicable),
-        for instance when using HER.
-
-        :param locals_:
-        :param globals_:
-        """
-        info = locals_["info"]
-
-        if locals_["done"]:
-            maybe_is_success = info.get("is_success")
-            if maybe_is_success is not None:
-                _is_success_buffer.append(maybe_is_success)
-
-    print("Policy evaluation...")
-    episode_rewards, episode_lengths = evaluate_policy(
-        model,
-        env,
-        n_eval_episodes=100,
-        render=False,
-        deterministic=False,
-        return_episode_rewards=True,
-        warn=True,
-        callback=_log_success_callback,
-    )
-    
-    curriculum_stage = env.env_method("get_curriculum_stage")
-    print(f"Curriculum stage: {curriculum_stage}")
-    sucess_rate = sum(_is_success_buffer)/len(_is_success_buffer)
-    print(f"Success rate: {sucess_rate}")
-
+    evaluate_model(env, model)
 
 
     # корректное извлечение базовой среды для viewer
@@ -723,6 +705,33 @@ def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
                 if step_wall > dtw:
                     time.sleep(step_wall - dtw)
         print("[demo] finished")
+
+def evaluate_model(env, model):
+    _is_success_buffer = []
+    def _log_success_callback(locals_: dict[str, Any], globals_: dict[str, Any]) -> None:
+        info = locals_["info"]
+        if locals_["done"]:
+            maybe_is_success = info.get("is_success")
+            if maybe_is_success is not None:
+                _is_success_buffer.append(maybe_is_success)
+
+    print("Policy evaluation...")
+    episode_rewards, episode_lengths = evaluate_policy(
+        model,
+        env,
+        n_eval_episodes=100,
+        render=False,
+        deterministic=False,
+        return_episode_rewards=True,
+        warn=True,
+        callback=_log_success_callback,
+    )
+    
+    curriculum_stage = env.env_method("get_curriculum_stage")
+    print(f"Curriculum stage: {curriculum_stage}")
+    sucess_rate = sum(_is_success_buffer)/len(_is_success_buffer)
+    print(f"Success rate: {sucess_rate}")
+    return sucess_rate
 
 
 # ======================== CLI ========================
@@ -838,24 +847,7 @@ def build_argparser():
     p.add_argument("--limit-width", type=float, default=0.15)
     p.add_argument("--time-penalty-scale", type=float, default=1.0)
 
-
-  
-
-
     return p
-
-
-def main():
-    import shlex
-    #cmd_string = """  --n-envs 2 --env-type subproc --normalize   --train-steps 600000 --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy -3.5   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1"""
-    #args = build_argparser().parse_args(shlex.split(cmd_string))
-
-    args = build_argparser().parse_args()
-    env_builder = make_task_wrapper
-    if args.train_steps > 0:
-        train_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
-    if args.demo_episodes > 0:
-        demo_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
 
 
 # ---------- дефолтная фабрика обёртки задачи (оставляет прежнее поведение) ----------
@@ -888,6 +880,19 @@ def make_task_wrapper(args, train_mode: bool):
         limit_width=args.limit_width,
         time_penalty_scale=args.time_penalty_scale,
     )
+
+
+def main():
+    import shlex
+    #cmd_string = """  --n-envs 2 --env-type subproc --normalize   --train-steps 600000 --curr-boundaries 150000,350000   --ignore-base-termination   --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10   --action-smooth 0.85 --action-scale-mul 0.95   --ent-coef auto_0.05 --target-entropy -3.5   --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 1"""
+    #args = build_argparser().parse_args(shlex.split(cmd_string))
+
+    args = build_argparser().parse_args()
+    env_builder = make_task_wrapper
+    if args.train_steps > 0:
+        train_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
+    if args.demo_episodes > 0:
+        demo_sac_her(args, env_builder=env_builder, vec_monitor_keywords=("is_success", "distance"))
 
 
 if __name__ == "__main__":

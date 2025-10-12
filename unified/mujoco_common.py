@@ -159,6 +159,7 @@ def load_vecnorm_strict(env, path: str, *, freeze_stats: bool) -> VecNormalize:
     v = VecNormalize.load(path, vn.venv)
     postprocess_vecnorm_loading(v, freeze_stats)
     if parent is not None:
+        parent.venv = v
         return parent
     return v
     
