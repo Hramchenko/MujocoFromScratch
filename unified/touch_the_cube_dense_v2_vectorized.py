@@ -658,11 +658,11 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
 
 def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
-    #env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
+    env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
 
-    env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=args.resume)
+    #env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=args.resume)
 
-    model = SAC.load(args.model_path, env=env)  # для HER грузим с env
+    model = SAC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
 
     # корректное извлечение базовой среды для viewer
     inner, is_vec = first_inner_env(env)     # может быть Monitor/VecMonitor
