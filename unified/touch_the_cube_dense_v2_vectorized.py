@@ -204,8 +204,8 @@ class TouchCubeHER_Shaped(gym.Env):
         return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
 
     def reset(self, *, seed=None, options=None):
-        if self.stage > 0:
-            print(f"touch curriculum {self.stage}")
+        # if self.stage > 0:
+        #     print(f"touch curriculum {self.stage}")
         rng = self.base._rng
         episode = self.base._episode_idx
         # куррикулум спауна цели
@@ -380,6 +380,15 @@ def _make_single_env(args, env_builder, seed_offset: int, train_mode: bool):
 
 import json
 
+def restore_curriculum_stage(ckpt_path, venv):
+    meta_path = os.path.join(ckpt_path, "meta.json")
+    with open(meta_path, "r") as f:
+        json_data = json.load(f)
+        curriculum = json_data["curriculum_stage"]
+        if isinstance(curriculum, list):
+            curriculum = curriculum[0]
+        venv.env_method("set_curriculum_stage", curriculum)    
+
 def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
     thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
     venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
@@ -390,13 +399,7 @@ def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
         if args.normalize:
             p = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
-        meta_path = os.path.join(args.ckpt_path, "meta.json")
-        with open(meta_path, "r") as f:
-            json_data = json.load(f)
-            curriculum = json_data["curriculum_stage"]
-            if isinstance(curriculum, list):
-                curriculum = curriculum[0]
-            venv.env_method("set_curriculum_stage", curriculum)
+        restore_curriculum_stage(args.ckpt_path, venv)
     return venv
 
 
@@ -455,6 +458,7 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
         elif resume:
             vecnorm_path = os.path.join(args.ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=True)
+            restore_curriculum_stage(args.ckpt_path, venv)
         else:
             raise Exception()
         # лог полезных info (в т.ч. 'task' для пер-тасковых метрик)
@@ -660,9 +664,44 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
     env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
 
-    #env = make_vec_env_train(args, env_builder=env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=args.resume)
 
     model = SAC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
+
+    _is_success_buffer = []
+    def _log_success_callback(locals_: dict[str, Any], globals_: dict[str, Any]) -> None:
+        """
+        Callback passed to the  ``evaluate_policy`` function
+        in order to log the success rate (when applicable),
+        for instance when using HER.
+
+        :param locals_:
+        :param globals_:
+        """
+        info = locals_["info"]
+
+        if locals_["done"]:
+            maybe_is_success = info.get("is_success")
+            if maybe_is_success is not None:
+                _is_success_buffer.append(maybe_is_success)
+
+    print("Policy evaluation...")
+    episode_rewards, episode_lengths = evaluate_policy(
+        model,
+        env,
+        n_eval_episodes=100,
+        render=False,
+        deterministic=False,
+        return_episode_rewards=True,
+        warn=True,
+        callback=_log_success_callback,
+    )
+    
+    curriculum_stage = env.env_method("get_curriculum_stage")
+    print(f"Curriculum stage: {curriculum_stage}")
+    sucess_rate = sum(_is_success_buffer)/len(_is_success_buffer)
+    print(f"Success rate: {sucess_rate}")
+
+
 
     # корректное извлечение базовой среды для viewer
     inner, is_vec = first_inner_env(env)     # может быть Monitor/VecMonitor
