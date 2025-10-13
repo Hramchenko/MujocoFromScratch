@@ -414,9 +414,9 @@ def main():
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_5/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 5000 --eval-freq 1000"""
 
-    cmd_string = """  --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 500 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0150000 --resume --train-steps 0 --demo-episodes 100 """
+    #cmd_string = """  --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 500 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0150000 --resume --train-steps 0 --demo-episodes 100 """
 
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_4/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 500 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0210000 --resume"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_4/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 10000 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0210000 --resume"""
 
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
@@ -425,11 +425,14 @@ def main():
     env_builder = make_multitask_dispatch_env_builder(build_base)
 
     # args = build_argparser_multitask().parse_args()
-    if args.train_steps > 0:
+    curriculum_stage = {"touch": 0, "lift": 0}
+    if args.resume:
+        curriculum_stage = curriculum_stage | load_curriculum_stage(args.ckpt_path)
 
+    if args.train_steps > 0:
         curriculum = TaskRoutedCallback({
-            "touch": AdaptiveCurriculumCallback(window=30, threshold=0.75, cooldown_episodes=30, max_stage=2),
-            "lift": AdaptiveCurriculumCallback(window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, verbose=1)
+            "touch": AdaptiveCurriculumCallback(starting_stage=curriculum_stage["touch"], window=30, threshold=0.75, cooldown_episodes=30, max_stage=2),
+            "lift": AdaptiveCurriculumCallback(starting_stage=curriculum_stage["lift"], window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, verbose=1)
         }, only_dones=True)        
 
         train_sac_her(args, env_builder, curriculum_callback=curriculum, vec_monitor_keywords=("is_success", "distance", "task"))   # используем реализацию из базового файла

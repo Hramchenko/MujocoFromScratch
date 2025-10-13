@@ -385,13 +385,17 @@ def _make_single_env(args, env_builder, seed_offset: int, train_mode: bool):
 import json
 
 def restore_curriculum_stage(ckpt_path, venv):
+    curriculum = load_curriculum_stage(ckpt_path)
+    venv.env_method("set_curriculum_stage", curriculum) 
+
+def load_curriculum_stage(ckpt_path):
     meta_path = os.path.join(ckpt_path, "meta.json")
     with open(meta_path, "r") as f:
         json_data = json.load(f)
         curriculum = json_data["curriculum_stage"]
         if isinstance(curriculum, list):
             curriculum = curriculum[0]
-        venv.env_method("set_curriculum_stage", curriculum)    
+    return curriculum   
 
 def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume, ckpt_path=None, dummy_env=False):
     if not dummy_env:

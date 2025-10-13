@@ -164,6 +164,7 @@ class AdaptiveCurriculumCallback(BaseCallback):
     """
     def __init__(
         self,
+        starting_stage,
         window: int = 100,
         threshold: float = 0.7,
         lower_threshold: Optional[float] = None,
@@ -181,7 +182,7 @@ class AdaptiveCurriculumCallback(BaseCallback):
         self.cooldown_episodes = int(cooldown_episodes)
 
         self._buf = deque(maxlen=self.window)  # 0/1 по завершённым эпизодам
-        self._stage = self.min_stage
+        self._stage = starting_stage
         self._since = 0
 
     def _apply_stage(self, new_stage: int, task_kwargs):
@@ -207,6 +208,9 @@ class AdaptiveCurriculumCallback(BaseCallback):
         dones = self.locals.get("dones")
         if infos is None or dones is None:
             return True
+        
+        if self._stage is None:
+            self._stage = self.training_env.env_method("get_curriculum_stage")[0]
 
         # собрать завершённые эпизоды
         for i, done in enumerate(dones):
