@@ -203,7 +203,11 @@ class TouchCubeHER_Shaped(gym.Env):
         dg = self._cube().astype(np.float32)  # desired  = абсолютная позиция куба
         return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
 
+    def seed(self, seed=None):
+        self.base.seed(seed)        
+
     def reset(self, *, seed=None, options=None):
+        self.seed(seed=seed)
         # if self.stage > 0:
         #     print(f"touch curriculum {self.stage}")
         rng = self.base._rng
@@ -407,7 +411,7 @@ import os
 
 
 
-def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False, ckpt_path=None):
+def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False, ckpt_path=None, freeze_stats=True):
     """
     Собирает одиночную env для демо/вьюера.
     - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
@@ -459,10 +463,10 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
         venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
 
         if clone_from is not None:
-            clone_vecnorm_stats(clone_from, venv, freeze_stats=True)
+            clone_vecnorm_stats(clone_from, venv, freeze_stats=freeze_stats)
         elif resume:
             vecnorm_path = os.path.join(ckpt_path_, "vecnorm.pt")
-            venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=True)
+            venv = load_vecnorm_strict(venv, vecnorm_path, freeze_stats=freeze_stats)
             restore_curriculum_stage(ckpt_path_, venv)
         else:
             raise Exception()
@@ -534,9 +538,11 @@ def save_training_builder(args, env, model, env_builder, vec_monitor_keywords):
         env_ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path)
         model_ = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
         rate_restored = evaluate_model(env_, model_)            
-        if 3*rate_restored < rate_orig:
-            print("Warn")
-            env__ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path)
+        if 1.5*rate_restored < rate_orig:
+            print("Warn on evaluation")
+            env__ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path, freeze_stats=False)
+            print("Model no freeze")
+            rate_nofreeze = evaluate_model(env__, model_)            
 
     return save_training
 
