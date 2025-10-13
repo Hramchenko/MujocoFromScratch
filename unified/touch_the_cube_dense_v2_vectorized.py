@@ -393,17 +393,23 @@ def restore_curriculum_stage(ckpt_path, venv):
             curriculum = curriculum[0]
         venv.env_method("set_curriculum_stage", curriculum)    
 
-def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume):
-    thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
-    venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
+def make_vec_env_train(args, env_builder, vec_monitor_keywords, resume, ckpt_path=None, dummy_env=False):
+    if not dummy_env:
+        thunks = [_make_single_env(args, env_builder, seed_offset=i, train_mode=True) for i in range(args.n_envs)]
+        venv = SubprocVecEnv(thunks) if args.env_type == "subproc" and args.n_envs > 1 else DummyVecEnv(thunks)
+    else:
+        thunks = [_make_single_env(args, env_builder, seed_offset=0, train_mode=True)]
+        venv = DummyVecEnv(thunks)
     if args.normalize:
         venv = VecNormalize(venv, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=0.999, norm_obs_keys=["observation"])
     venv = VecMonitor(venv, info_keywords=vec_monitor_keywords)
     if resume:
         if args.normalize:
-            p = os.path.join(args.ckpt_path, "vecnorm.pt")
+            if ckpt_path is None:
+                ckpt_path = args.ckpt_path
+            p = os.path.join(ckpt_path, "vecnorm.pt")
             venv = load_vecnorm_strict(venv, path=p, freeze_stats=False)
-        restore_curriculum_stage(args.ckpt_path, venv)
+        restore_curriculum_stage(ckpt_path, venv)
     return venv
 
 
@@ -411,7 +417,7 @@ import os
 
 
 
-def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False, ckpt_path=None, freeze_stats=True):
+def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None, resume=False, ckpt_path=None, freeze_stats=True, train_mode_flag=True):
     """
     Собирает одиночную env для демо/вьюера.
     - Если активен мульти-таск и передан args.pv_task, фиксируем тип задачи для показа.
@@ -432,7 +438,7 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
 
 
 
-        env = _make_single_env(args, env_builder, seed_offset=0, train_mode=False)()
+        env = _make_single_env(args, env_builder, seed_offset=0, train_mode=train_mode_flag)()
         if env is None:
             raise Exception()
 
@@ -529,6 +535,11 @@ def save_training_builder(args, env, model, env_builder, vec_monitor_keywords):
         with open(meta_path, "w") as f:
             json.dump(meta, f, indent=2)
 
+
+        env__ = make_vec_env_train(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path, dummy_env=True)
+        clone_vecnorm_stats(env, env__, True)
+
+
         print("Evaluation on saving...")
         print("Original model")
         rate_orig = evaluate_model(env, model)
@@ -538,10 +549,10 @@ def save_training_builder(args, env, model, env_builder, vec_monitor_keywords):
         env_ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path)
         model_ = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
         rate_restored = evaluate_model(env_, model_)            
-        if 1.5*rate_restored < rate_orig:
-            print("Warn on evaluation")
-            env__ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path, freeze_stats=False)
-            print("Model no freeze")
+        if True:#1.5*rate_restored < rate_orig:
+            #print("Warn on evaluation")
+            #env__ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path, freeze_stats=False)
+            print("Model on train")
             rate_nofreeze = evaluate_model(env__, model_)            
 
     return save_training
@@ -631,7 +642,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     # Периодический viewer
     
     def _single_env_factory_for_viewer(clone_from):
-        demo_env = make_env_demo(args, env_builder=env_builder, clone_from=clone_from, vec_monitor_keywords=vec_monitor_keywords)
+        demo_env = make_env_demo(args, env_builder=env_builder, clone_from=clone_from, vec_monitor_keywords=vec_monitor_keywords, train_mode_flag=False)
         return demo_env
 
 
@@ -683,12 +694,13 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
 
 def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
-    env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
+    eval_env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
+    env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, train_mode_flag=False)
 
 
     model = SAC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
 
-    evaluate_model(env, model)
+    evaluate_model(eval_env, model)
 
 
     # корректное извлечение базовой среды для viewer
