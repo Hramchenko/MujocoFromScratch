@@ -142,26 +142,29 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._z_target = cube_z + self.lift_h
 
         self._lift_hold_streak = 0
-        self._phase_seen = {0: False, 1: False, 2: False, 3: False}
+        self._phase_seen = {0: False, 1: False, 2: False, 3: False, 4: False}
         self._ever_success = False
 
         # прокинем в info цели лифта — важно для HER (copy_info_dict=True при создании буфера)
         info = dict(info) if isinstance(info, dict) else {}
         info["z_target"] = float(self._z_target)
         info["target_phase"] = int(self.target_phase)
+
+        self._pinch_streak = 0
+        self.pinch_hold_steps = 3
         return obs, info
     
     def _phase_potential_vec(self, d_abs, pinch, z_ok):
         # бинарные фазовые индикаторы (каждый добавляет +1 к потенциалу)
         s0 = (d_abs < self.d_far)
         s1 = (d_abs < self.d_close)
-        s2 = pinch
-        s3 = z_ok & (pinch | (not self.pinch_required))
+        s3 = pinch
+        s4 = z_ok & (pinch | (not self.pinch_required))
         # суммируем: 0..4 (каждый следующий этап даёт ещё +1)
         return (s0.astype(np.float32) +
                 s1.astype(np.float32) +
-                s2.astype(np.float32) +
-                s3.astype(np.float32))
+                s3.astype(np.float32) +
+                s4.astype(np.float32))
 
 
     # ---------- фазовая логика успеха ----------
@@ -169,8 +172,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return {
             0: (dist < self.d_far),
             1: (dist < self.d_close),
-            2: bool(pinch),
-            3: (cube_z >= float(self._z_target)) and (pinch or not self.pinch_required),
+            2: (dist < self.d_close),
+            3: bool(pinch),
+            4: (cube_z >= float(self._z_target)) and (pinch or not self.pinch_required),
         }
 
     def _sparse_for_target_phase(self, flags: dict) -> float:
@@ -226,8 +230,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
         sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec == 2, np.where(pinch,       0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec >= 3, np.where(lift_ok,     0.0, -1.0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 2, np.where(reach_close, 0.0, -1.0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 3, np.where(pinch,       0.0, -1.0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_ok,     0.0, -1.0), sparse_vec)
 
         # >>> ФАЗОВЫЙ PBRS (добавка): поэтапное поощрение
         if self.use_phase_pbrs:
@@ -303,9 +308,12 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         time_pen  = self.time_penalty_scale * float(self.base.time_penalty)
 
         r = reward_core + bonus - (push_pen + floor_pen + time_pen)
-
+        
         # успех по текущей целевой фазе (куррикулам)
         if self.target_phase == 3:
+            self._pinch_streak = self._pinch_streak + 1 if flags[2] else 0
+            term_success = (self._pinch_streak >= self.pinch_hold_steps)   # 2–3 кадров обычно хватает
+        elif self.target_phase == 4:
             lift_ok = flags[3]
             self._lift_hold_streak = self._lift_hold_streak + 1 if lift_ok else 0
             term_success = (self._lift_hold_streak >= self.hold_steps)
@@ -328,8 +336,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         info["lift/flags"] = {
             "reach_far":   bool(flags[0]),
             "reach_close": bool(flags[1]),
-            "pinch":       bool(flags[2]),
-            "lift":        bool(flags[3]),
+            "reach_close_full": bool(flags[2]),
+            "pinch":       bool(flags[3]),
+            "lift":        bool(flags[4]),
         }
         info["lift/target_phase"] = int(self.target_phase)
         info["rew_parts"] = {
@@ -454,7 +463,7 @@ def main():
 
     #cmd_string = """  --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 500 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0150000 --resume --train-steps 0 --demo-episodes 100 """
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_7/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 10000 --eval-freq 1000 --ckpt-path checkpoints/experiment_6/0060000 --resume --curriculum-start 2 --learning-starts 5000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_8_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path checkpoints/experiment_7/0060000 --resume --curriculum-start 2 --learning-starts 5000"""
 
 
 

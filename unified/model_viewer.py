@@ -64,7 +64,7 @@ class PeriodicViewerCallback(BaseCallback):
         fig, ax = plt.subplots(figsize=(4, 6))
         ax.axis("off")
         txt = ax.text(0.0, 1.0, "", va="top", family="monospace", transform=ax.transAxes)
-        fig.canvas.manager.set_window_title("Reward HUD")        
+        fig.canvas.manager.set_window_title("MujocoFromScratch: Reward HUD")        
 
         with mujoco.viewer.launch_passive(base.model, base.data,
                                           show_left_ui=False, show_right_ui=False) as viewer:
