@@ -597,6 +597,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
                     print(f"[train] loaded replay buffer: {rb_path}")
                 except Exception as e:
                     print(f"[train] replay buffer load failed: {e}")
+        evaluate_model(env, model)
     else:    
         # HER-буфер: можно сэмплировать только после конца 1-го эпизода → задержим старт
         max_ep_len = get_max_ep_len_from_any(env)
@@ -728,7 +729,7 @@ def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
                     time.sleep(step_wall - dtw)
         print("[demo] finished")
 
-def evaluate_model(env, model):
+def evaluate_model(env, model, curriculum_stage=None):
     _is_success_buffer = []
     def _log_success_callback(locals_: dict[str, Any], globals_: dict[str, Any]) -> None:
         info = locals_["info"]
@@ -748,7 +749,6 @@ def evaluate_model(env, model):
         warn=True,
         callback=_log_success_callback,
     )
-    
     curriculum_stage = env.env_method("get_curriculum_stage")
     print(f"Curriculum stage: {curriculum_stage}")
     sucess_rate = sum(_is_success_buffer)/len(_is_success_buffer)
@@ -845,6 +845,7 @@ def build_argparser():
     # Curriculum
     p.add_argument("--curr-boundaries", type=str, default="150000,350000")
     p.add_argument("--no-curriculum", action="store_true")
+    p.add_argument("--curriculum-start", type=int, default=-1)
 
     # Periodic viewer во время обучения
     p.add_argument("--pv-enabled", action="store_true",
