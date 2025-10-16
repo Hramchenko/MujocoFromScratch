@@ -521,8 +521,8 @@ def save_training_builder(args, env, model, env_builder, vec_monitor_keywords):
     def save_training(ckpt_path):
         save_model(ckpt_path)
 
-        if args.save_replay_buffer:
-            replay_buffer_path = os.path.join(ckpt_path, "replay_buffer.zip")
+        if True:
+            replay_buffer_path = os.path.join(ckpt_path, "replay_buffer.pkl")
             model.save_replay_buffer(replay_buffer_path)
             print(f"[train] saved replay buffer: {replay_buffer_path}")
 
@@ -545,20 +545,14 @@ def save_training_builder(args, env, model, env_builder, vec_monitor_keywords):
 
 
         print("Evaluation on saving...")
-        print("Original model")
-        rate_orig = evaluate_model(env, model)
+        # print("Original model")
+        # rate_orig = evaluate_model(env, model)
+        
         print("Restored model")
-
         vecnorm_path = os.path.join(ckpt_path, "vecnorm.pt")
         env_ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path)
         model_ = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
         rate_restored = evaluate_model(env_, model_)            
-        if True:#1.5*rate_restored < rate_orig:
-            #print("Warn on evaluation")
-            #env__ = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, ckpt_path=ckpt_path, freeze_stats=False)
-            print("Model on train")
-            rate_nofreeze = evaluate_model(env__, model_)            
-
     return save_training
 
 
@@ -587,16 +581,15 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
 
         print(f"[train] resume from {ckpt_path}")
         model = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
-        if args.resume_buffer:
+        if True:
             # replay_buffer_step_*.pkl
-            tag = os.path.basename(ckpt_path).replace("model_", "").replace(".zip", "")
-            rb_path = os.path.join(args.ckpt_dir, f"replay_buffer_{tag}.pkl")
-            if os.path.exists(rb_path):
-                try:
-                    model.load_replay_buffer(rb_path)
-                    print(f"[train] loaded replay buffer: {rb_path}")
-                except Exception as e:
-                    print(f"[train] replay buffer load failed: {e}")
+            
+            rb_path = os.path.join(ckpt_path, f"replay_buffer")
+            try:
+                model.load_replay_buffer(rb_path)
+                print(f"[train] loaded replay buffer: {rb_path}")
+            except Exception as e:
+                print(f"[train] replay buffer load failed: {e}")
         evaluate_model(env, model)
     else:    
         # HER-буфер: можно сэмплировать только после конца 1-го эпизода → задержим старт
@@ -837,10 +830,7 @@ def build_argparser():
     p.add_argument("--log-interval", type=int, default=50,
                    help="для off-policy: кол-во эпизодов между логами (реже печатать таблицу)")
 
-    # Replay buffer
-    p.add_argument("--save-replay-buffer", action="store_true")
-    p.add_argument("--load-replay-buffer", action="store_true")
-    p.add_argument("--replay-buffer-path", type=str, default="replay_buffer_touchcube_parallel.pkl")
+
 
     # Curriculum
     p.add_argument("--curr-boundaries", type=str, default="150000,350000")
