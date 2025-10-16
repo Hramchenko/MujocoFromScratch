@@ -89,6 +89,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # какая фаза сейчас является «целью успеха эпизода» (куррикулам)
         self.target_phase = 0
 
+        self.w_phase = float(0.25)      # вес фазового shaping-а (подберите 0.15–0.35)
+        self.use_phase_pbrs = True      # включатель фазового PBRS
+        self.use_oneoff_bonuses = False # отключаем разовые бонусы для инвариантности
+
     # ---------- helpers ----------
     def _eef(self):   return self.base._eef_pos()
     def _cube(self):  return self.base._cube_pos()
@@ -146,6 +150,19 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         info["z_target"] = float(self._z_target)
         info["target_phase"] = int(self.target_phase)
         return obs, info
+    
+    def _phase_potential_vec(self, d_abs, pinch, z_ok):
+        # бинарные фазовые индикаторы (каждый добавляет +1 к потенциалу)
+        s0 = (d_abs < self.d_far)
+        s1 = (d_abs < self.d_close)
+        s2 = pinch
+        s3 = z_ok & (pinch | (not self.pinch_required))
+        # суммируем: 0..4 (каждый следующий этап даёт ещё +1)
+        return (s0.astype(np.float32) +
+                s1.astype(np.float32) +
+                s2.astype(np.float32) +
+                s3.astype(np.float32))
+
 
     # ---------- фазовая логика успеха ----------
     def _phase_flags(self, dist: float, pinch: bool, cube_z: float) -> dict:
@@ -178,9 +195,17 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         phi_next = self.pbrs.phi(desired, F["eef"],     F["elbow_z"])
         shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)[:, 0]  # (B,)
 
-        # лифтовый терм
-        dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)[:, 0]        # (B,)
-        lift_term = self.w_lift * dcz
+        # # лифтовый терм
+        # dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)[:, 0]        # (B,)
+        # lift_term = self.w_lift * dcz
+
+
+        # Лифт как PBRS: r = w_lift * (γ z' − z)
+        gamma = float(getattr(self.pbrs, "gamma", 1.0))
+        z_prev = F["cube_z_prev"][:, 0]
+        z_next = F["cube_z"][:, 0]
+        lift_term = self.w_lift * (gamma * z_next - z_prev)
+
 
         other = F["other_penalty"][:, 0]
 
@@ -204,7 +229,19 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         sparse_vec = np.where(target_phase_vec == 2, np.where(pinch,       0.0, -1.0), sparse_vec)
         sparse_vec = np.where(target_phase_vec >= 3, np.where(lift_ok,     0.0, -1.0), sparse_vec)
 
-        total = sparse_vec + shaped + lift_term + other
+        # >>> ФАЗОВЫЙ PBRS (добавка): поэтапное поощрение
+        if self.use_phase_pbrs:
+            d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
+            pinch_prev = (F["pinch"][:, 0] > 0.5)  # у вас pinсh хранится как {0,1}
+            z_ok_prev  = (F["cube_z_prev"][:, 0] >= F["z_target"][:, 0])
+
+            phi_phase_prev = self._phase_potential_vec(d_abs_prev, pinch_prev, z_ok_prev)
+            phi_phase_next = self._phase_potential_vec(d_abs,  pinch, z_ok)
+            phase_pbrs = self.w_phase * (gamma * phi_phase_next - phi_phase_prev)
+        else:
+            phase_pbrs = 0.0        
+
+        total = sparse_vec + shaped + lift_term + phase_pbrs + other
         return total.astype(np.float32)
 
     # ---------- step ----------
@@ -230,15 +267,16 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # разовые бонусы при первом достижении подцели
         bonus = 0.0
-        if (not self._phase_seen[0]) and flags[0]:
-            self._phase_seen[0] = True
-            bonus += self.bonus_reach_far
-        if (not self._phase_seen[1]) and flags[1]:
-            self._phase_seen[1] = True
-            bonus += self.bonus_reach_close
-        if (not self._phase_seen[2]) and flags[2]:
-            self._phase_seen[2] = True
-            bonus += self.bonus_pinch
+        if self.use_oneoff_bonuses:
+            if (not self._phase_seen[0]) and flags[0]:
+                self._phase_seen[0] = True
+                bonus += self.bonus_reach_far
+            if (not self._phase_seen[1]) and flags[1]:
+                self._phase_seen[1] = True
+                bonus += self.bonus_reach_close
+            if (not self._phase_seen[2]) and flags[2]:
+                self._phase_seen[2] = True
+                bonus += self.bonus_pinch
 
         # prepare info for batched compute_reward
         other_penalty = self._compose_other_penalty(a, info_base)
@@ -416,7 +454,7 @@ def main():
 
     #cmd_string = """  --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 500 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0150000 --resume --train-steps 0 --demo-episodes 100 """
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_4/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 10000 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0150000 --resume --curriculum-start 2 --learning-starts 30000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_4/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 10000 --eval-freq 1000 --ckpt-path checkpoints/experiment_1/0150000 --resume --curriculum-start 2 --learning-starts 5000"""
 
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
