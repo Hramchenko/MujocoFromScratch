@@ -56,7 +56,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
     """
 
     def __init__(self, base_env: TouchCube3DOF, *,
-                 lift_h: float = 0.05,
+                 lift_h: float = 0.1,
                  hold_steps: int = 6,
                  pinch_required: bool = True,
                  w_lift: float = 1.0,
@@ -87,7 +87,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._ever_success = False
 
         # какая фаза сейчас является «целью успеха эпизода» (куррикулам)
-        self.target_phase = 0
 
         self.w_phase = float(0.25)      # вес фазового shaping-а (подберите 0.15–0.35)
         self.use_phase_pbrs = True      # включатель фазового PBRS
@@ -110,26 +109,22 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         s=0 → успех=reach_far; s=1 → reach_close; s=2 → pinch; s>=3 → lift.
         Также подстраивает пороги/удержание/плавность действия.
         """
-        s = int(stage)
-        super().set_curriculum_stage(stage)
+        s = int(np.clip(stage, 0, 4))
+        super().set_curriculum_stage(s)
         
         if s <= 0:
-            self.target_phase = 0
             self.d_far, self.d_close = 0.14, 0.08
             self.hold_steps = max(3, self.hold_steps_default - 2)
             #self.action_smooth, self.action_scale_mul = 0.92, 1.1
         elif s == 1:
-            self.target_phase = 1
             self.d_far, self.d_close = 0.12, 0.065
             self.hold_steps = max(5, self.hold_steps_default - 1)
             #self.action_smooth, self.action_scale_mul = 0.88, 1.0
         elif s == 2:
-            self.target_phase = 2
             self.d_far, self.d_close = 0.10, 0.055
             self.hold_steps = max(6, self.hold_steps_default)
             #self.action_smooth, self.action_scale_mul = 0.86, 0.95
         else:  # s >= 3
-            self.target_phase = 3
             self.d_far, self.d_close = 0.10, 0.050
             self.hold_steps = max(7, self.hold_steps_default + 1)
             #self.action_smooth, self.action_scale_mul = 0.85, 0.90
@@ -148,7 +143,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # прокинем в info цели лифта — важно для HER (copy_info_dict=True при создании буфера)
         info = dict(info) if isinstance(info, dict) else {}
         info["z_target"] = float(self._z_target)
-        info["target_phase"] = int(self.target_phase)
+        info["target_phase"] = int(self.stage)
 
         self._pinch_streak = 0
         self.pinch_hold_steps = 3
@@ -159,13 +154,25 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         s0 = (d_abs < self.d_far)
         s1 = (d_abs < self.d_close)
         s3 = pinch
-        s4 = z_ok & (pinch | (not self.pinch_required))
+        #s4 = z_ok & (pinch | (not self.pinch_required))
         # суммируем: 0..4 (каждый следующий этап даёт ещё +1)
         return (s0.astype(np.float32) +
                 s1.astype(np.float32) +
-                s3.astype(np.float32) +
-                s4.astype(np.float32))
+                s3.astype(np.float32)) #+
+                #s4.astype(np.float32))
 
+
+    def _z_phase_potential_vec(self, z: np.ndarray, z_target: np.ndarray) -> np.ndarray:
+        """
+        Возвращает количество достигнутых высотных ступеней (0..4) для батча.
+        Ступени: 25%, 50%, 75%, 100% от запланированного подъёма (self.lift_h).
+        """
+        # прогресс подъёма относительно стартовой высоты z0 = z_target - lift_h
+        # prog=0 -> на старте, prog=1 -> цель (0.25,0.5,0.75,1.0 — пороги ступеней)
+        h = max(self.lift_h, 1e-8)
+        prog = (z - (z_target - h)) / h            # shape: (B,)
+        tiers = np.array([0.01, 0.03, 0.05, 0.125, 0.25, 0.50, 0.75, 1.00], dtype=np.float32)  # (4,)
+        return (prog[:, None] >= tiers[None, :]).sum(axis=1).astype(np.float32)  # (B,)    
 
     # ---------- фазовая логика успеха ----------
     def _phase_flags(self, dist: float, pinch: bool, cube_z: float) -> dict:
@@ -179,13 +186,16 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
     def _sparse_for_target_phase(self, flags: dict) -> float:
         """0 если достигнута целевая фаза (по куррикулуму), иначе -1."""
-        return 0.0 if flags.get(self.target_phase, False) else -1.0
+        return 0.0 if flags.get(self.stage, False) else -1.0
+    
+
+
 
     # ---------- reward (батчевый для HER) ----------
     def compute_reward(self, achieved, desired, info_list):
         """
         PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
-        Для батча используем target_phase из info['target_phase'] (если нет — берём self.target_phase).
+        Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
         """
         F = make_dict_of_arrays(
             info_list,
@@ -204,11 +214,23 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # lift_term = self.w_lift * dcz
 
 
-        # Лифт как PBRS: r = w_lift * (γ z' − z)
+        # # Лифт как PBRS: r = w_lift * (γ z' − z)
+        # gamma = float(getattr(self.pbrs, "gamma", 1.0))
+        # z_prev = F["cube_z_prev"][:, 0]
+        # z_next = F["cube_z"][:, 0]
+        # lift_term = self.w_lift * (gamma * z_next - z_prev)
+
+
+        # Лифт как фазовый PBRS: r = w_lift * (γ Φ_z' − Φ_z),
+        # где Φ_z — количество достигнутых «высотных ступеней» (0..4).
         gamma = float(getattr(self.pbrs, "gamma", 1.0))
-        z_prev = F["cube_z_prev"][:, 0]
-        z_next = F["cube_z"][:, 0]
-        lift_term = self.w_lift * (gamma * z_next - z_prev)
+        z_prev    = F["cube_z_prev"][:, 0]
+        z_next    = F["cube_z"][:, 0]
+        z_target  = F["z_target"][:, 0]
+        phi_z_prev = self._z_phase_potential_vec(z_prev, z_target)     # (B,)
+        phi_z_next = self._z_phase_potential_vec(z_next, z_target)     # (B,)
+        lift_term  = self.w_lift * (gamma * phi_z_next - phi_z_prev)   # (B,)
+
 
 
         other = F["other_penalty"][:, 0]
@@ -221,12 +243,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
         # Но нам нужна именно sparse для target_phase -> вычислим поэлементно:
-        target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.target_phase)
+        print("Ошибка target_phase_vec + Где награда за каждую стадию?")
+        target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.stage)
         sparse_vec = np.full_like(d_abs, -1.0, dtype=np.float32)
         # векторные условия
         reach_far   = (d_abs < self.d_far)
         reach_close = (d_abs < self.d_close)
         lift_ok     = z_ok & (pinch | (not self.pinch_required))
+        print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
 
         sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
         sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
@@ -295,7 +319,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             "cube_z_prev": np.array([cube_z_prev], dtype=np.float32),
             "z_target": np.array([float(self._z_target)], dtype=np.float32),
             "pinch": np.array([1.0 if pinch else 0.0], dtype=np.float32),
-            "target_phase": np.array([int(self.target_phase)], dtype=np.int32),
+            "target_phase": np.array([int(self.stage)], dtype=np.int32),
         }
 
         reward_core = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward]).item()
@@ -310,15 +334,15 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         r = reward_core + bonus - (push_pen + floor_pen + time_pen)
         
         # успех по текущей целевой фазе (куррикулам)
-        if self.target_phase == 3:
+        if self.stage == 3:
             self._pinch_streak = self._pinch_streak + 1 if flags[2] else 0
             term_success = (self._pinch_streak >= self.pinch_hold_steps)   # 2–3 кадров обычно хватает
-        elif self.target_phase == 4:
-            lift_ok = flags[3]
+        elif self.stage == 4:
+            lift_ok = flags[4]
             self._lift_hold_streak = self._lift_hold_streak + 1 if lift_ok else 0
             term_success = (self._lift_hold_streak >= self.hold_steps)
         else:
-            term_success = flags[self.target_phase]
+            term_success = flags[self.stage]
 
         if term_success:
             self._ever_success = True
@@ -340,7 +364,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             "pinch":       bool(flags[3]),
             "lift":        bool(flags[4]),
         }
-        info["lift/target_phase"] = int(self.target_phase)
+        info["lift/target_phase"] = int(self.stage)
         info["rew_parts"] = {
             "total": float(r),
             "core(PBRS+lift+other+sparse)": float(reward_core),
@@ -407,7 +431,7 @@ def build_pick_and_hold(args, train_mode: bool) -> gym.Env:
         limit_width=args.limit_width,
         time_penalty_scale=args.time_penalty_scale,
         # lift-специфика:
-        lift_h=0.05,
+        lift_h=0.1 + 0.05,
         hold_steps=max(5, args.success_hold),
         pinch_required=True,
         w_lift=1.0,
@@ -465,7 +489,8 @@ def main():
 
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_10/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_10/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_10_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path ./checkpoints/experiment_10/0120000"""
 
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
@@ -487,7 +512,7 @@ def main():
     if args.train_steps > 0:
         curriculum = TaskRoutedCallback({
             "touch": AdaptiveCurriculumCallback(starting_stage=curriculum_stage["touch"], window=30, threshold=0.75, cooldown_episodes=30, max_stage=2),
-            "lift": AdaptiveCurriculumCallback(starting_stage=curriculum_stage["lift"], window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, verbose=1)
+            "lift": AdaptiveCurriculumCallback(starting_stage=curriculum_stage["lift"], window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, max_stage=4, verbose=1)
         }, only_dones=True)        
 
         train_sac_her(args, env_builder, curriculum_callback=curriculum, vec_monitor_keywords=("is_success", "distance", "task"))   # используем реализацию из базового файла
