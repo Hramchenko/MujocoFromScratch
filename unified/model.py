@@ -100,11 +100,11 @@ MJCF = f"""
 
   <actuator>
     <!-- Позиционные сервоактуаторы: ctrl = целевой угол (рад) -->
-    <position name="a_yaw"   joint="j_yaw"   kp="220" forcelimited="true" forcerange="-2 2" />
-    <position name="a_pitch" joint="j_pitch" kp="220" forcelimited="true" forcerange="-2 2" />
-    <position name="a_elbow" joint="j_elbow" kp="220" forcelimited="true" forcerange="-2 2"/>
+    <position name="a_yaw"   joint="j_yaw"   kp="220" forcelimited="true" forcerange="-10 10" />
+    <position name="a_pitch" joint="j_pitch" kp="220" forcelimited="true" forcerange="-10 10" />
+    <position name="a_elbow" joint="j_elbow" kp="220" forcelimited="true" forcerange="-10 10"/>
     <!-- Привод схвата: одна створка, вторая зеркалится через <equality/joint> -->
-    <position name="a_grip"  joint="j_finger_l" kp="120" ctrllimited="true" ctrlrange="-0.45 0.45" forcelimited="true" forcerange="-2 2"/>
+    <position name="a_grip"  joint="j_finger_l" kp="120" ctrllimited="true" ctrlrange="-0.45 0.45" forcelimited="true" forcerange="-10 10"/>
   </actuator>
 </mujoco>
 """
