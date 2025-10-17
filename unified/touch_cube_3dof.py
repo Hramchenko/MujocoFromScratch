@@ -49,6 +49,7 @@ class TouchCube3DOF(gym.Env):
         self.model = mujoco.MjModel.from_xml_string(MJCF)
         self.data  = mujoco.MjData(self.model)
 
+
         # ids
         self.eef_site  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE,  "eef_site")
         self.cube_body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY,  "cube")
@@ -61,7 +62,6 @@ class TouchCube3DOF(gym.Env):
         # геомы руки (КРОМЕ энд-эффектора) — теперь только link1 и link2
         self.arm_non_eef_gids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n)
                                  for n in ["link1", "link2"]]
-        
 
         # --- Gripper (optional, если есть j_finger_l) ---
         self.has_gripper = (mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "j_finger_l") != -1)
@@ -87,6 +87,17 @@ class TouchCube3DOF(gym.Env):
             # на всякий случай, если остался шарик eef_geom
             self.eef_gids = [self.eef_gid] if self.eef_gid != -1 else []
 
+        self.tau_yaw = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_yaw")
+        self.tau_pitch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_pitch")
+        self.tau_elbow = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_elbow")
+        self.tau_grip = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_grip") if self.has_gripper else None
+
+        self.joint_effort_ids = [self.tau_yaw, self.tau_pitch, self.tau_elbow] + ([self.tau_grip] if self.has_gripper else [])
+
+        e_sensors_dim = 0
+        for s_id in self.joint_effort_ids:
+            dim = int(self.model.sensor_dim[s_id])
+            e_sensors_dim += dim 
 
         # действие = приращение к текущей целевой позе (рад)
         self.action_scale = np.array([0.15, 0.15, 0.15, 0.30], dtype=np.float64)
@@ -96,7 +107,7 @@ class TouchCube3DOF(gym.Env):
         assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"
 
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
-        obs_dim = 15 + (3 if self.has_gripper else 0)
+        obs_dim = + e_sensors_dim + 15 + (3 if self.has_gripper else 0) 
         high    = np.inf * np.ones(obs_dim, dtype=np.float32)  # + [ql, qr, width] если есть схват
 
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
@@ -358,17 +369,25 @@ class TouchCube3DOF(gym.Env):
         # базовые состояния
         q = self.data.qpos[:3].copy()   # [yaw, pitch, elbow]
         v = self.data.qvel[:3].copy()
+        e_sensors = []
+        sensors_data = self.data.sensordata
+        for s_id in self.joint_effort_ids:
+            addr = int(self.model.sensor_adr[s_id])
+            dim = int(self.model.sensor_dim[s_id])
+            data = sensors_data[addr: addr + dim]
+            e_sensors.append(data)
+        e_sensors = np.concatenate(e_sensors).astype(np.float32)
         eef  = self._eef_pos()
         cube = self._cube_pos()
         diff = cube - eef
         # добавляем состояния схвата, если он есть: левый/правый угол и ширину схвата
+        obs_data = [q, v, e_sensors, eef, cube, diff]
         if self.has_gripper:
             ql = float(self.data.qpos[self.j_finger_l_qadr])
             qr = float(self.data.qpos[self.j_finger_r_qadr])
             grip_width = ql - qr
-            obs = np.concatenate([q, v, eef, cube, diff, [ql, qr, grip_width]]).astype(np.float32)
-        else:
-            obs = np.concatenate([q, v, eef, cube, diff]).astype(np.float32)
+            obs_data.append([ql, qr, grip_width])
+        obs = np.concatenate(obs_data).astype(np.float32)
         return obs
 
     # # --- хелперы позиции (в глобальных координатах) ---
