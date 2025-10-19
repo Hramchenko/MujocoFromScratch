@@ -243,14 +243,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
         # Но нам нужна именно sparse для target_phase -> вычислим поэлементно:
-        print("Ошибка target_phase_vec + Где награда за каждую стадию?")
+        #print("Ошибка target_phase_vec + Где награда за каждую стадию?")
         target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.stage)
         sparse_vec = np.full_like(d_abs, -1.0, dtype=np.float32)
         # векторные условия
         reach_far   = (d_abs < self.d_far)
         reach_close = (d_abs < self.d_close)
         lift_ok     = z_ok & (pinch | (not self.pinch_required))
-        print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
+        #print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
 
         sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
         sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
@@ -335,7 +335,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         
         # успех по текущей целевой фазе (куррикулам)
         if self.stage == 3:
-            self._pinch_streak = self._pinch_streak + 1 if flags[2] else 0
+            self._pinch_streak = self._pinch_streak + 1 if flags[3] else 0
             term_success = (self._pinch_streak >= self.pinch_hold_steps)   # 2–3 кадров обычно хватает
         elif self.stage == 4:
             lift_ok = flags[4]
