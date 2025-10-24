@@ -130,6 +130,11 @@ class MultiTaskDispatchEnv(gym.Env):
         info = dict(info) if info is not None else {}
         info["task"] = self._active_name
         return obs, r, term, trunc, info
+    
+    def env_method(self, name, *args, **kwargs):
+        for task in self.tasks:
+            f = getattr(task, name)
+            f(*args, **kwargs)
 
     # HER батчевый роутинг
     def compute_reward(self, achieved: np.ndarray, desired: np.ndarray, infos: list[dict]) -> np.ndarray:
