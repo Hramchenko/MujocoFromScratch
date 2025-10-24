@@ -65,6 +65,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                  bonus_reach_close: float = 0.4,
                  bonus_pinch: float = 0.6,
                  **kw):
+        self.add_pinch_obs = True
         super().__init__(base_env=base_env, **kw)
         self.lift_h = float(lift_h)
         self.hold_steps_default = int(hold_steps)
@@ -99,11 +100,40 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             self.pinch_ema_beta = 0.25   # 0..1; меньше = сильнее сглаживание
             self.pinch_on_th    = 0.60   # порог включения
             self.pinch_off_th   = 0.40   # порог выключения (ниже порога OFF выключаем)   
+        
 
         # внутри __init__ после порогов pinch EMA
         self.rehearse_prob = 0.35         # доля эпизодов-«разминок» на ранних фазах
         self.rehearse_geom = True         # геометрическое распределение в сторону более близких фаз
-     
+
+
+
+    def observation_extra_size(self):
+        extra_dim = super().observation_extra_size()
+        if self.add_pinch_obs:
+            extra_dim += 2
+        return extra_dim
+
+    def reset_ema(self):
+        super().reset_ema()
+        if self.add_pinch_obs:
+            self._pinch_ema_obs = 0.0
+
+    def _update_ema_states(self, base_obs: np.ndarray):
+        super()._update_ema_states(base_obs)
+
+        if self.add_pinch_obs:
+            self._pinch_state_obs = self._pinch()
+            b = self._ema_beta            
+            self._pinch_ema_obs = (1.0 - b) * float(self._pinch_ema_obs) + b * float(self._pinch_state_obs)
+
+
+    def _make_observation_arr(self, base_obs: np.ndarray) -> List:
+        parts = super()._make_observation_arr(base_obs)
+        if self.add_pinch_obs:
+            parts.append(np.array([self._pinch_state_obs, self._pinch_ema_obs], dtype=np.float32))
+        return parts
+
 
     # ---------- helpers ----------
     def _eef(self):   return self.base._eef_pos()
@@ -166,7 +196,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
     # ---------- reset ----------
     def reset(self, *, seed=None, options=None):
         # переспаун через родителя (он спаунит куб и считает PBRS)
-        
+        self._train_stage = int(self._sample_train_stage())
+
         obs, info = super().reset(seed=seed, options=options)
         cube_z = float(self.base._cube_pos()[2])
         self._z_target = cube_z + self.lift_h
@@ -175,7 +206,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._phase_seen = {0: False, 1: False, 2: False, 3: False, 4: False}
         self._ever_success = False
 
-        self._train_stage = self.stage#int(self._sample_train_stage())
+        
 
         # прокинем в info цели лифта — важно для HER (copy_info_dict=True при создании буфера)
         info = dict(info) if isinstance(info, dict) else {}
@@ -277,8 +308,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         z_prev    = F["cube_z_prev"][:, 0]
         z_next    = F["cube_z"][:, 0]
         z_target  = F["z_target"][:, 0]
-        phi_z_prev = float(pinch_prev)*self._z_phase_potential_vec(z_prev, z_target)     # (B,)
-        phi_z_next = float(pinch)*self._z_phase_potential_vec(z_next, z_target)     # (B,)
+        phi_z_prev = pinch_prev.astype(np.float32)*self._z_phase_potential_vec(z_prev, z_target)     # (B,)
+        phi_z_next = pinch.astype(np.float32)*self._z_phase_potential_vec(z_next, z_target)     # (B,)
         lift_term  = self.w_lift * (gamma * phi_z_next - phi_z_prev)   # (B,)
 
 
@@ -568,8 +599,8 @@ def main():
 
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_10/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_10_ema_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path ./checkpoints/experiment_10_ema_cont/0060000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_11/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_10_ema_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path ./checkpoints/experiment_10_ema_cont/0060000"""
 
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""

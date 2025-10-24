@@ -112,6 +112,11 @@ class TouchCubeHER_Shaped(gym.Env):
         # базовый "time cost" в шаг:
         time_penalty_scale: float = 1.0,
 
+
+        obs_extra: str = "ema_phys,ema_pinch,stage1h",
+        ema_beta: float = 0.25,
+        obs_stage1h_n: int = 5        
+
     ):
         super().__init__()
         self.base = base_env
@@ -146,15 +151,32 @@ class TouchCubeHER_Shaped(gym.Env):
         self.limit_width    = float(limit_width)
         self.time_penalty_scale = float(time_penalty_scale)
 
+       # --- OBS extras config ---
+        toks = [t.strip() for t in obs_extra.split(",") if t.strip()]
+        self._obs_flags = {
+            "ema_phys":  "ema_phys"  in toks,
+            "ema_pinch": "ema_pinch" in toks,
+            "stage1h":   "stage1h"   in toks,
+        }
+        self._ema_beta = float(ema_beta)
+        self._obs_stage1h_n = int(obs_stage1h_n)
+
+        # буферы EMA
+        self._ema_obs = None       # np.ndarray | None
+
+        # размеры observation
+        self._obs_dim_base = int(self.base.observation_space.shape[0])
+        extra_dim = self.observation_extra_size()
+        self._obs_dim = self._obs_dim_base + extra_dim
+
+        # объявляем обновлённое пространство наблюдений
         self.action_space = self.base.action_space
-        # goal-пространство = вектор ошибки (3,), желаемый = 0
-        self.observation_space = spaces.Dict(
-            {
-                "observation": self.base.observation_space,
-                "achieved_goal": spaces.Box(-np.inf, np.inf, (3,), np.float32),  # (cube - eef)
-                "desired_goal": spaces.Box(-np.inf, np.inf, (3,), np.float32),   # (0,0,0)
-            }
-        )
+        self.observation_space = spaces.Dict({
+            "observation":  spaces.Box(-np.inf, np.inf, (self._obs_dim,), np.float32),
+            "achieved_goal": spaces.Box(-np.inf, np.inf, (3,), np.float32),
+            "desired_goal":  spaces.Box(-np.inf, np.inf, (3,), np.float32),
+        })
+
 
         import mujoco
         self.mj = mujoco
@@ -165,6 +187,14 @@ class TouchCubeHER_Shaped(gym.Env):
         self._ever_success = False  # <- успех «когда-либо в эпизоде»
 
         self.stage = 0
+
+    def observation_extra_size(self):
+        extra_dim = 0
+        if self._obs_flags["ema_phys"]:
+            extra_dim += self._obs_dim_base
+        if self._obs_flags["stage1h"] and self._obs_stage1h_n > 0:
+            extra_dim += self._obs_stage1h_n
+        return extra_dim
 
     # --- Goal API: цель — обнулить (cube-eef) ---
     def compute_reward(self, achieved, desired, info):
@@ -198,10 +228,42 @@ class TouchCubeHER_Shaped(gym.Env):
     def _errvec(self): return (self._cube() - self._eef()).astype(np.float32)
     def _elbow_z(self): return float(self.base.data.xpos[self.elbow_bid][2])
 
+
+
+    def _curr_stage_onehot(self) -> np.ndarray:
+        n = max(0, self._obs_stage1h_n)
+        if n <= 0:
+            return np.zeros((0,), dtype=np.float32)
+        idx = int(max(0, min(self._train_stage, n - 1)))
+        v = np.zeros((n,), dtype=np.float32)
+        v[idx] = 1.0
+        return v
+
+    def _update_ema_states(self, base_obs: np.ndarray):
+        if self._obs_flags["ema_phys"]:
+            if self._ema_obs is None:
+                self._ema_obs = base_obs.astype(np.float32).copy()
+            else:
+                b = self._ema_beta
+                self._ema_obs = (1.0 - b) * self._ema_obs + b * base_obs.astype(np.float32)
+
+    def _make_observation_arr(self, base_obs: np.ndarray) -> List:
+        parts = [base_obs.astype(np.float32)]
+        if self._obs_flags["ema_phys"]:
+            parts.append(self._ema_obs.astype(np.float32))
+        if self._obs_flags["stage1h"] and self._obs_stage1h_n > 0:
+            parts.append(self._curr_stage_onehot())
+        return parts
+
     def _pack(self, obs_vec):
-        ag = self._eef().astype(np.float32)   # achieved = абсолютная позиция эффектора
-        dg = self._cube().astype(np.float32)  # desired  = абсолютная позиция куба
-        return {"observation": obs_vec, "achieved_goal": ag, "desired_goal": dg}
+        # Переиспользуем существующую логику, но «оборачиваем» base_obs в расширенный вектор
+        ag = self._eef().astype(np.float32)
+        dg = self._cube().astype(np.float32)
+        # обновляем EMA на базе текущего base_obs
+        self._update_ema_states(obs_vec)
+        obs_full = self._make_observation_arr(obs_vec)
+        obs_full = np.concatenate(obs_full).astype(np.float32)
+        return {"observation": obs_full, "achieved_goal": ag, "desired_goal": dg}
 
     def seed(self, seed=None):
         self.base.seed(seed)        
@@ -238,7 +300,13 @@ class TouchCubeHER_Shaped(gym.Env):
         self._a_prev.fill(0.0)
         self._succ_streak = 0
         self._ever_success = False
+
+        # сброс EMA
+        self.reset_ema()
         return self._pack(obs_vec), info
+
+    def reset_ema(self):
+        self._ema_obs = None
 
     def step(self, action):
         a = np.asarray(action, dtype=np.float64) * self.action_scale_mul
