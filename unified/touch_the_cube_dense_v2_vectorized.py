@@ -234,9 +234,9 @@ class TouchCubeHER_Shaped(gym.Env):
         n = max(0, self._obs_stage1h_n)
         if n <= 0:
             return np.zeros((0,), dtype=np.float32)
-        idx = int(max(0, min(self._train_stage, n - 1)))
+        idx = int(max(0, min(self._train_stage, n)))
         v = np.zeros((n,), dtype=np.float32)
-        v[idx] = 1.0
+        v[:idx] = 1.0
         return v
 
     def _update_ema_states(self, base_obs: np.ndarray):
@@ -507,10 +507,8 @@ def make_env_demo(args, env_builder, clone_from=None, vec_monitor_keywords=None,
         raise Exception()
 
     def make_demo_env_():
-
-
-
         env = _make_single_env(args, env_builder, seed_offset=0, train_mode=train_mode_flag)()
+        env.env_method("set_rehearsal", 0.0, False)
         if env is None:
             raise Exception()
 

@@ -103,7 +103,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         
 
         # внутри __init__ после порогов pinch EMA
-        self.rehearse_prob = 0.35         # доля эпизодов-«разминок» на ранних фазах
+        self.rehearse_prob = 0.15 #0.35         # доля эпизодов-«разминок» на ранних фазах
         self.rehearse_geom = True         # геометрическое распределение в сторону более близких фаз
 
 
@@ -172,6 +172,11 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             self.hold_steps = max(7, self.hold_steps_default + 1)
             #self.action_smooth, self.action_scale_mul = 0.85, 0.90
 
+    def set_rehearsal(self, prob: float, geom: bool | None = None):
+        self.rehearse_prob = float(prob)
+        if geom is not None:
+            self.rehearse_geom = bool(geom)
+
     def _sample_train_stage(self) -> int:
         """Выбираем учебную фазу на эпизод: <= self.stage."""
         s = int(self.stage)
@@ -206,8 +211,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._phase_seen = {0: False, 1: False, 2: False, 3: False, 4: False}
         self._ever_success = False
 
-        
-
         # прокинем в info цели лифта — важно для HER (copy_info_dict=True при создании буфера)
         info = dict(info) if isinstance(info, dict) else {}
         info["z_target"] = float(self._z_target)
@@ -219,11 +222,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         if self.use_pinch_ema:
             self._pinch_ema = 0.0
-            
-            
-
-        
-        
 
         return obs, info
     
@@ -391,7 +389,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         pinch_state = self._pinch_streak >= self.pinch_min_steps
 
         # фазы сейчас
-        flags = self._phase_flags(dist=dist, pinch=pinch, cube_z=cube_z)
+        flags = self._phase_flags(dist=dist, pinch=pinch_state, cube_z=cube_z)
 
         # разовые бонусы при первом достижении подцели
         bonus = 0.0
@@ -490,7 +488,11 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         done_now = bool(term or trunc)
         if done_now:
-            info["is_success"] = 1.0 if (self._ever_success and ts == self.stage) else 0.0
+            if ts == self.stage:
+                info["is_success"] = 1.0 if (self._ever_success) else 0.0
+            else:
+                info.pop("is_success", None)  # rehearsal-эпизод: исключаем из метрики
+            info["is_success_stage"] = 1.0 if (self._ever_success and ts == self.stage) else 0.0
         else:
             info.pop("is_success", None)
 
@@ -599,8 +601,8 @@ def main():
 
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_11/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_10_ema_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path ./checkpoints/experiment_10_ema_cont/0060000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_14/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_11_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path  ./checkpoints/experiment_11/0180000/"""
 
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
@@ -625,9 +627,9 @@ def main():
             "lift": AdaptiveCurriculumCallback(starting_stage=curriculum_stage["lift"], window=120, threshold=0.65, lower_threshold=0.5, cooldown_episodes=120, max_stage=4, verbose=1)
         }, only_dones=True)        
 
-        train_sac_her(args, env_builder, curriculum_callback=curriculum, vec_monitor_keywords=("is_success", "distance", "task"))   # используем реализацию из базового файла
+        train_sac_her(args, env_builder, curriculum_callback=curriculum, vec_monitor_keywords=("is_success_stage", "distance", "task"))   # используем реализацию из базового файла
     if args.demo_episodes > 0:
-        demo_sac_her(args, env_builder, vec_monitor_keywords=("is_success", "distance", "task"))
+        demo_sac_her(args, env_builder, vec_monitor_keywords=("is_success_stage", "distance", "task"))
 
 if __name__ == "__main__":
     main()
