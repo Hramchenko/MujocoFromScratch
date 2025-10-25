@@ -95,7 +95,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         self.use_pinch_ema = False
         self.pinch_min_steps = 3
-        self.pinch_hold_steps = 7   
+        self.pinch_hold_steps = 5   
         if self.use_pinch_ema:
             self.pinch_ema_beta = 0.25   # 0..1; меньше = сильнее сглаживание
             self.pinch_on_th    = 0.60   # порог включения
@@ -103,7 +103,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         
 
         # внутри __init__ после порогов pinch EMA
-        self.rehearse_prob = 0.15 #0.35         # доля эпизодов-«разминок» на ранних фазах
+        self.rehearse_prob = 0 #0.15 #0.35         # доля эпизодов-«разминок» на ранних фазах
         self.rehearse_geom = True         # геометрическое распределение в сторону более близких фаз
 
 
@@ -163,13 +163,13 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             self.d_far, self.d_close = 0.12, 0.065
             self.hold_steps = max(5, self.hold_steps_default - 1)
             #self.action_smooth, self.action_scale_mul = 0.88, 1.0
-        elif s == 2:
+        else:
             self.d_far, self.d_close = 0.10, 0.055
             self.hold_steps = max(6, self.hold_steps_default)
             #self.action_smooth, self.action_scale_mul = 0.86, 0.95
-        else:  # s >= 3
-            self.d_far, self.d_close = 0.10, 0.050
-            self.hold_steps = max(7, self.hold_steps_default + 1)
+        # else:  # s >= 3
+        #     self.d_far, self.d_close = 0.10, 0.050
+        #     self.hold_steps = max(7, self.hold_steps_default + 1)
             #self.action_smooth, self.action_scale_mul = 0.85, 0.90
 
     def set_rehearsal(self, prob: float, geom: bool | None = None):
@@ -334,8 +334,17 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
         sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
         sparse_vec = np.where(target_phase_vec == 2, np.where(reach_close, 0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec == 3, np.where(pinch,       0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_ok,     0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec == 3, np.where(pinch,       0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_ok,     0.0, -1.0), sparse_vec)
+
+        if np.any(target_phase_vec >= 3):
+            need = (target_phase_vec >= 3)
+            sparse_vec = np.where(
+                need,
+                np.where(reach_close, 0.0, -1.0),  # дошёл близко — ок, даже без pinch/lift
+                sparse_vec
+            )
+
 
         # >>> ФАЗОВЫЙ PBRS (добавка): поэтапное поощрение
         if self.use_phase_pbrs:
@@ -408,6 +417,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # prepare info for batched compute_reward
         other_penalty = self._compose_other_penalty(a, info_base)
+        max_streak_steps = 7
+        w_streak = 1
+        other_penalty = other_penalty + w_streak*min(self._pinch_streak, max_streak_steps)/max_streak_steps
         info_reward = {
             "eef_prev": eef_prev.copy(),
             "elbow_z_prev": np.array([elbow_z_prev], dtype=np.float32),
@@ -495,6 +507,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             info["is_success_stage"] = 1.0 if (self._ever_success and ts == self.stage) else 0.0
         else:
             info.pop("is_success", None)
+            info.pop("is_success_stage", None)
 
         return self._pack(obs_vec), float(r), term, trunc, info
 
@@ -601,8 +614,10 @@ def main():
 
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_14/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_11_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path  ./checkpoints/experiment_11/0180000/"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_14/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_15_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_15_cont/0030000"""
+
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""

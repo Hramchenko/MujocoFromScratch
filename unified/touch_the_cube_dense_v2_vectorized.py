@@ -113,7 +113,7 @@ class TouchCubeHER_Shaped(gym.Env):
         time_penalty_scale: float = 1.0,
 
 
-        obs_extra: str = "ema_phys,ema_pinch,stage1h",
+        obs_extra: str = "ema_phys,ema_pinch", #"ema_phys,ema_pinch,stage1h",
         ema_beta: float = 0.25,
         obs_stage1h_n: int = 5        
 
