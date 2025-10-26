@@ -112,6 +112,19 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.use_sparse_step_bonuses = True
 
 
+        # self.ws_pin_thresh  = 0.85   # порог «мир ещё держит объект»
+        # self.ws_lift_thresh = 0.75   # для lift можно строже
+        # self.ws_drop_eps    = 0.02   # минимальная "разгрузка" от мира, чтобы засчитать прогресс
+
+        self.ws_pin_thresh  = 0.90
+        self.ws_lift_thresh = 0.85
+        self.ws_drop_eps    = 0.01
+
+
+        self.ws_alpha       = 1.0    # степень для масштаба step-бонусов по (1 - world_support)
+        self.b_pin_force = 0.08
+
+
 
     def observation_extra_size(self):
         extra_dim = super().observation_extra_size()
@@ -228,6 +241,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if self.use_pinch_ema:
             self._pinch_ema = 0.0
 
+        self._ws_prev = None
+
         return obs, info
     
     def _phase_potential_vec(self, d_abs, pinch, z_ok):
@@ -279,7 +294,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                     w_force_comp: float = 0.4,
                     w_count: float = 0.1,
                     eps: float = 1e-8,
-                    return_details: bool = False):
+                    ):
         """
         Оценивает, насколько сильно кубик опирается на МИР (0..1).
         Учитывает вертикальную опору (стол) и боковые подпоры (стены).
@@ -289,14 +304,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         *-weights: веса для смешивания компонент (см. ниже).
 
         Возвращает:
-        score \in [0,1], а при return_details=True ещё и словарь с компонентами.
+        score in [0,1], а при return_details=True ещё и словарь с компонентами.
         """
 
         self = self_.base
 
         # --- 1) подготовка наборов геомов ---
         # геомы робота (рука + eef + пальцы), чтобы отличать их от "мира"
-        robot_gids = set(getattr(self, "arm_non_eef_gids", [])) | set(getattr(self, "eef_gids", []))
+        robot_gids = set(self.arm_non_eef_gids) | set(self.eef_gids)
         cube_gid   = int(self.cube_gid)
 
         # единичный вектор «вверх» по гравитации (для отладочной метрики, если понадобится)
@@ -345,9 +360,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                 Fw += fmag
                 Nw += 1
 
-
-
-
         # --- 3) индексы 0..1 ---
         # Абсолютный: растёт с суммой мировых сил и быстро насыщается около ~ k_abs * mg
         # (даже если робот почти не давит — этот индекс покажет "на столе ≈ 1")
@@ -379,7 +391,11 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             info_list,
             ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
              "other_penalty", "cube_z", "cube_z_prev", "z_target",
-             "pinch", "pinch_prev", "pinch_ema", "target_phase"]
+             "pinch", "pinch_prev", "pinch_ema", "target_phase",
+             "world_support", "world_support_prev",
+             "wshare", "wshare_prev"
+             
+             ]
         )
 
         # PBRS (как в TouchCubeHER_Shaped)
@@ -439,31 +455,39 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         #sparse_vec = np.where(target_phase_vec == 3, np.where(pinch,       0.0, -1.0), sparse_vec)
         #sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_ok,     0.0, -1.0), sparse_vec)
 
-        if np.any(target_phase_vec >= 3):
-            need = (target_phase_vec >= 3)
-            sparse_vec = np.where(
-                need,
-                np.where(reach_close, 0.0, -1.0),  # дошёл близко — ок, даже без pinch/lift
-                sparse_vec
-            )
 
-        sparse_vec = np.where(target_phase_vec >= 3, np.where(reach_close, 0.0, -1.0), sparse_vec)
 
-        # пер-шаговые бонусы за pinch / lift (включаем только на соответствующих стадиях)
-        if self.use_sparse_step_bonuses:
-            pinch_step_bonus = self.b_pin_step  * pinch.astype(np.float32)
-            lift_step_bonus  = self.b_lift_step * lift_ok.astype(np.float32)
 
-            pinch_step_bonus = np.where(target_phase_vec >= 3, pinch_step_bonus, 0.0)
-            lift_step_bonus  = np.where(target_phase_vec >= 4, lift_step_bonus,  0.0)
 
-            sparse_vec = sparse_vec + pinch_step_bonus + lift_step_bonus
+        
+        
+        
+        # V1
+        # if np.any(target_phase_vec >= 3):
+        #     need = (target_phase_vec >= 3)
+        #     sparse_vec = np.where(
+        #         need,
+        #         np.where(reach_close, 0.0, -1.0),  # дошёл близко — ок, даже без pinch/lift
+        #         sparse_vec
+        #     )
+
+        # sparse_vec = np.where(target_phase_vec >= 3, np.where(reach_close, 0.0, -1.0), sparse_vec)
+
+        # # пер-шаговые бонусы за pinch / lift (включаем только на соответствующих стадиях)
+        # if self.use_sparse_step_bonuses:
+        #     pinch_step_bonus = self.b_pin_step  * pinch.astype(np.float32)
+        #     lift_step_bonus  = self.b_lift_step * lift_ok.astype(np.float32)
+
+        #     pinch_step_bonus = np.where(target_phase_vec >= 3, pinch_step_bonus, 0.0)
+        #     lift_step_bonus  = np.where(target_phase_vec >= 4, lift_step_bonus,  0.0)
+
+        #     sparse_vec = sparse_vec + pinch_step_bonus + lift_step_bonus
 
         
         
         
         
-        
+        # V2
         # # Поздние стадии (>=3): считаем базу выполненной, если reach_close ИЛИ событие стадии
         # late_mask = (target_phase_vec >= 3)
         # # событие: на 3-й — pinch, на 4+ — lift_ok
@@ -479,8 +503,51 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         #                         + self.b_lift_step * lift_mask.astype(np.float32)
 
         
+
+
+        ws      = F["world_support"][:, 0]
+        ws_prev = F["world_support_prev"][:, 0]
+
+        support_free = np.clip(1.0 - ws, 0.0, 1.0)                # 0: держит мир, 1: держит хват
+        support_gain = np.clip(ws_prev - ws, 0.0, 1.0)            # разгрузка от мира за шаг
+
+        # валидные события стадии с учётом опоры о мир:
+        pinch_valid = pinch   & ((ws <= self.ws_pin_thresh)  | (support_gain >= self.ws_drop_eps))
+        lift_valid  = lift_ok & ((ws <= self.ws_lift_thresh) | (support_gain >= self.ws_drop_eps))
+
+
+        # поздние стадии: засчитываем базу, если reach_close ИЛИ валидный pinch/lift
+        late_mask  = (target_phase_vec >= 3)
+        lift_stage = (target_phase_vec >= 4)
+        late_ok = reach_close | np.where(lift_stage, lift_valid, pinch_valid)
+        sparse_vec = np.where(late_mask, np.where(late_ok, 0.0, -1.0), sparse_vec)
+
+        # доля МИРА в нагрузке (0..1); доля РОБОТА:
+        wshare = F["wshare"][:, 0]
+        rshare = 1.0 - wshare
+
+        pinch_mask_stage = ((target_phase_vec >= 3) & pinch).astype(np.float32)
+
+        # Мягкий бонус: чем больше доля нагрузки на хват (rshare), тем лучше.
+        # Чтобы всегда был сигнал, даём "пол" 0.2 и линейно растём до 1.0.
+        pinch_force_step = self.b_pin_force * pinch_mask_stage * (0.2 + 0.8 * rshare)
+
+        # где вы прибавляете step-бонусы:
+        if self.use_sparse_step_bonuses:
+            sfree = (support_free ** self.ws_alpha).astype(np.float32)
+            sparse_vec = sparse_vec \
+                + self.b_pin_step  * ((target_phase_vec >= 3) & pinch_valid).astype(np.float32) * sfree \
+                + self.b_lift_step * ((target_phase_vec >= 4) & lift_valid ).astype(np.float32) * sfree \
+                + pinch_force_step  # <<-- добавили
+        else:
+            sparse_vec = sparse_vec + pinch_force_step
+
+
+
         
-        
+
+
+
         # >>> ФАЗОВЫЙ PBRS (добавка): поэтапное поощрение
         if self.use_phase_pbrs:
             d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
@@ -511,10 +578,22 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # шаг физики базовой среды
         obs_vec, _r_base, term_base, trunc, info_base = self.base.step(a)
+
         eef, elbow_z = self._eef(), self._elbow_z()
         cube_z = float(self.base._cube_pos()[2])
         pinch_raw = self._pinch()
         dist = float(np.linalg.norm(self._cube() - self._eef()))
+
+        ws = float(self.world_support())                 # 0..1
+        wshare = float(self.world_support(w_force_abs=0.0, w_force_comp=1.0, w_count=0.0))
+        if self._ws_prev is None:
+            ws_prev = ws
+            wshare_prev = wshare
+        else:
+            ws_prev = self._ws_prev
+            wshare_prev = self._wshare_prev
+        self._ws_prev = ws
+        self._wshare_prev = wshare
 
         # --- EMA сглаживание ---
         if self.use_pinch_ema:
@@ -567,6 +646,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             "pinch": np.array([1.0 if pinch_state else 0.0], dtype=np.float32),
             "pinch_prev": np.array([1.0 if pinch_prev_state else 0.0], dtype=np.float32),
             "target_phase": np.array([int(ts)], dtype=np.int32),
+            "world_support": np.array([ws], dtype=np.float32),        # (1,)
+            "world_support_prev": np.array([ws_prev], dtype=np.float32),
+            "wshare": np.array([wshare], dtype=np.float32),
+            "wshare_prev": np.array([wshare_prev], dtype=np.float32),
         }
         if self.use_pinch_ema:
             info_reward = info_reward | {"pinch_ema": np.array([self._pinch_ema], dtype=np.float32)}
@@ -749,8 +832,8 @@ def main():
 
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_14/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_15_cont4/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_15_cont3/0060000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_17/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_17_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_17/0090000"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
