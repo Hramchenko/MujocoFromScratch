@@ -122,7 +122,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
         self.ws_alpha       = 1.0    # степень для масштаба step-бонусов по (1 - world_support)
-        self.b_pin_force = 0.08
+        self.b_pin_force = 0.12 #0.08
+
+        self.pushdown_pen = 0.6     # сила штрафа за «вдавливание» (подберите 0.4–0.8)
+        self.press_open_pen = 0.03  # очень мягкий штраф за «опора на мир при открытой клешне»
 
 
 
@@ -543,7 +546,18 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             sparse_vec = sparse_vec + pinch_force_step
 
 
+        # --- Анти-«прижим вниз без pinch» (только для s>=3) ---
+        late_mask_num = (F["target_phase"][:, 0] >= 3).astype(np.float32)
 
+        # Сколько «просела» высота за шаг (только вниз)
+        z_drop = np.clip(z_prev - z_next, 0.0, 0.05)
+
+        # Штраф: чем сильнее просадка и чем дальше от pinch, тем больше минус
+        downpush_pen = - self.pushdown_pen * z_drop * (1.0 - pinch.astype(np.float32)) * late_mask_num
+
+        # Мягкий анти-«опора мира при открытой клешне»: бьём только когда явно опираемся (ws высок)
+        press_world_pen = - self.press_open_pen * np.clip(ws - 0.75, 0.0, 1.0) \
+                        * (1.0 - pinch.astype(np.float32)) * late_mask_num
         
 
 
@@ -560,7 +574,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         else:
             phase_pbrs = 0.0        
 
-        total = sparse_vec + shaped + lift_term + phase_pbrs + other
+        total = sparse_vec + shaped + lift_term + phase_pbrs + other + downpush_pen + press_world_pen 
         return total.astype(np.float32)
 
     # ---------- step ----------
@@ -833,7 +847,7 @@ def main():
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_17/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_17_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_17/0090000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_17_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_17_cont/0180000/"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
