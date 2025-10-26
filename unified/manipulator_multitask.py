@@ -272,6 +272,103 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
+
+    def world_support(self_, *, include_friction: bool = True,
+                    k_abs: float = 0.5,         # чувствительность по абсолютной силе мира ~ mg*k_abs
+                    w_force_abs: float = 0.5,   # веса смешивания индексов (сумма не обяз. =1)
+                    w_force_comp: float = 0.4,
+                    w_count: float = 0.1,
+                    eps: float = 1e-8,
+                    return_details: bool = False):
+        """
+        Оценивает, насколько сильно кубик опирается на МИР (0..1).
+        Учитывает вертикальную опору (стол) и боковые подпоры (стены).
+
+        include_friction: если True, учитывает и тангенциальные силы контактов (полезно при боковых подпорах).
+        k_abs: масштаб чувствительности для абсолютного индекса по массе (mg). Меньше -> насыщение быстрее.
+        *-weights: веса для смешивания компонент (см. ниже).
+
+        Возвращает:
+        score \in [0,1], а при return_details=True ещё и словарь с компонентами.
+        """
+
+        self = self_.base
+
+        # --- 1) подготовка наборов геомов ---
+        # геомы робота (рука + eef + пальцы), чтобы отличать их от "мира"
+        robot_gids = set(getattr(self, "arm_non_eef_gids", [])) | set(getattr(self, "eef_gids", []))
+        cube_gid   = int(self.cube_gid)
+
+        # единичный вектор «вверх» по гравитации (для отладочной метрики, если понадобится)
+        g = np.array(self.model.opt.gravity, dtype=float)
+
+        # масса куба и «эталонная» сила
+        cube_bid = int(self.cube_body)
+        m = float(self.model.body_mass[cube_bid])
+        mg = m * np.linalg.norm(g)
+
+        # --- 2) суммируем контактные силы по миру и по роботу ---
+        # Используем mj_contactForce -> сила в КОНТАКТНОЙ РАМКЕ (берём норму первых 3 компонент, force-only).
+        Fw = 0.0  # суммарная сила контактов "мир↔куб"
+        Fr = 0.0  # суммарная сила контактов "робот↔куб"
+        Nw = 0    # счётчик мировых контактов
+        Nr = 0    # счётчик робот-контактов
+
+
+
+        # буфер под mj_contactForce
+        cf = np.zeros(6, dtype=float)
+
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+
+            # оставляем только контакты с КУБОМ
+            if not (g1 == cube_gid or g2 == cube_gid):
+                continue
+
+            # оппонент куба
+            other = g2 if g1 == cube_gid else g1
+
+            # сила в контактной РАМКЕ (f_n, f_t1, f_t2, ...); берём либо только нормаль, либо норму силы
+            mujoco.mj_contactForce(self.model, self.data, i, cf)
+            if include_friction:
+                fmag = float(np.linalg.norm(cf[:3]))
+            else:
+                fmag = float(max(cf[0], 0.0))  # нормальная составляющая (вперёд по нормали)
+
+            # классификация: робот vs мир
+            if other in robot_gids:
+                Fr += fmag
+                Nr += 1
+            else:
+                Fw += fmag
+                Nw += 1
+
+
+
+
+        # --- 3) индексы 0..1 ---
+        # Абсолютный: растёт с суммой мировых сил и быстро насыщается около ~ k_abs * mg
+        # (даже если робот почти не давит — этот индекс покажет "на столе ≈ 1")
+        s_abs = 1.0 - np.exp(- Fw / (max(k_abs * mg, eps)))
+
+        # Конкурентный: доля мира против робота (если робот начинает «брать на себя», индекс падает)
+        s_comp = Fw / (Fw + Fr + eps)
+
+        # Контактный: мягкая доля по счёту контактов, помогает быть чувствительным к "лёгкому" pinch
+        s_cnt = Nw / (Nw + Nr + eps)
+
+        # Итог: выпуклая смесь (веса можно подстроить; по умолчанию ориентируемся на силы)
+        score = float(np.clip(w_force_abs * s_abs + w_force_comp * s_comp + w_count * s_cnt, 0.0, 1.0))
+
+
+        return score
+
+
+
+
+
     # ---------- reward (батчевый для HER) ----------
     def compute_reward(self, achieved, desired, info_list):
         """
@@ -342,13 +439,13 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         #sparse_vec = np.where(target_phase_vec == 3, np.where(pinch,       0.0, -1.0), sparse_vec)
         #sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_ok,     0.0, -1.0), sparse_vec)
 
-        # if np.any(target_phase_vec >= 3):
-        #     need = (target_phase_vec >= 3)
-        #     sparse_vec = np.where(
-        #         need,
-        #         np.where(reach_close, 0.0, -1.0),  # дошёл близко — ок, даже без pinch/lift
-        #         sparse_vec
-        #     )
+        if np.any(target_phase_vec >= 3):
+            need = (target_phase_vec >= 3)
+            sparse_vec = np.where(
+                need,
+                np.where(reach_close, 0.0, -1.0),  # дошёл близко — ок, даже без pinch/lift
+                sparse_vec
+            )
 
         sparse_vec = np.where(target_phase_vec >= 3, np.where(reach_close, 0.0, -1.0), sparse_vec)
 
@@ -362,8 +459,28 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
             sparse_vec = sparse_vec + pinch_step_bonus + lift_step_bonus
 
+        
+        
+        
+        
+        
+        # # Поздние стадии (>=3): считаем базу выполненной, если reach_close ИЛИ событие стадии
+        # late_mask = (target_phase_vec >= 3)
+        # # событие: на 3-й — pinch, на 4+ — lift_ok
+        # late_event_ok = np.where(target_phase_vec >= 4, lift_ok, pinch)
+        # base_ok_late = np.logical_or(reach_close, late_event_ok)
+        # sparse_vec = np.where(late_mask, np.where(base_ok_late, 0.0, -1.0), sparse_vec)
 
+        # # Пер-шаговые бонусы только на «своих» стадиях
+        # if self.use_sparse_step_bonuses:
+        #     pinch_mask = late_mask & pinch
+        #     lift_mask  = (target_phase_vec >= 4) & lift_ok
+        #     sparse_vec = sparse_vec + self.b_pin_step  * pinch_mask.astype(np.float32) \
+        #                         + self.b_lift_step * lift_mask.astype(np.float32)
 
+        
+        
+        
         # >>> ФАЗОВЫЙ PBRS (добавка): поэтапное поощрение
         if self.use_phase_pbrs:
             d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
@@ -633,7 +750,7 @@ def main():
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_14/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_15_cont3/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_15_cont2/0120000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_15_cont4/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_15_cont3/0060000"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
