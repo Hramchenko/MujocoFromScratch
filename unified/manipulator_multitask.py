@@ -15,7 +15,7 @@ python unified/manipulator_multitask.py \
 # multitask_runner.py
 import numpy as np
 import argparse
-from typing import Callable, NamedTuple
+from typing import Callable, NamedTuple, List
 import mujoco
 import gymnasium as gym
 from gymnasium import spaces
@@ -94,8 +94,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.use_oneoff_bonuses = False # отключаем разовые бонусы для инвариантности
 
         self.use_pinch_ema = False
-        self.pinch_min_steps = 3
-        self.pinch_hold_steps = 4   
+        self.pinch_min_steps = 2
+        self.pinch_hold_steps = 3   
         if self.use_pinch_ema:
             self.pinch_ema_beta = 0.25   # 0..1; меньше = сильнее сглаживание
             self.pinch_on_th    = 0.60   # порог включения
@@ -103,7 +103,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         
 
         # внутри __init__ после порогов pinch EMA
-        self.rehearse_prob = 0 #0.15 #0.35         # доля эпизодов-«разминок» на ранних фазах
+        self.rehearse_prob = 0.15 #0.35         # доля эпизодов-«разминок» на ранних фазах
         self.rehearse_geom = True         # геометрическое распределение в сторону более близких фаз
 
         self.b_pin_step   = 0.10  # маленький + за каждый шаг в pinch
@@ -121,18 +121,18 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.ws_drop_eps    = 0.01
 
 
-        self.ws_alpha       = 1.0    # степень для масштаба step-бонусов по (1 - world_support)
+        self.ws_alpha       = 0.25 #1.0    # степень для масштаба step-бонусов по (1 - world_support)
         self.b_pin_force = 0.12 #0.08
 
         self.pushdown_pen = 0.6     # сила штрафа за «вдавливание» (подберите 0.4–0.8)
-        self.press_open_pen = 0.03  # очень мягкий штраф за «опора на мир при открытой клешне»
+        self.press_open_pen = 0.08  # очень мягкий штраф за «опора на мир при открытой клешне»
 
 
         # ---- keep reach habit on s=3 (latched PBRS) ----
         self.keep_reach_until_pinch = True
         self.s3_reach_window = 40        # шагов после reset, пока "подлёт" релевантен
         self.s3_reach_sigma  = 0.06      # м, φ(d)=exp(-d/σ)
-        self.s3_reach_weight = 0.20      # доля от веса reach на s=2
+        self.s3_reach_weight = 0.25      # доля от веса reach на s=2
 
         # ---- proximity modulation for pinch bonuses ----
         self.pinch_close_thr = 0.03      # м для g_close        
@@ -195,7 +195,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             self.hold_steps = max(5, self.hold_steps_default - 1)
             #self.action_smooth, self.action_scale_mul = 0.88, 1.0
         else:
-            self.d_far, self.d_close = 0.10, 0.055
+            self.d_far, self.d_close = 0.10, 0.065
             self.hold_steps = max(6, self.hold_steps_default)
             #self.action_smooth, self.action_scale_mul = 0.86, 0.95
         # else:  # s >= 3
@@ -467,18 +467,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         #print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
 
 
-
-
-
-
-
-        
-        
-
-
-        
-
-
         ws      = F["world_support"][:, 0]
         ws_prev = F["world_support_prev"][:, 0]
 
@@ -509,18 +497,26 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Чтобы всегда был сигнал, даём "пол" 0.2 и линейно растём до 1.0.
         pinch_force_step = self.b_pin_force * pinch_mask_stage * (0.2 + 0.8 * rshare)
 
-        # где вы прибавляете step-бонусы:
+
         if self.use_sparse_step_bonuses:
             sfree = (support_free ** self.ws_alpha).astype(np.float32)
-            # пинч-степ: без ws-гейта (используем сам pinch), но модулируем близостью + (1-ws)
+
+            # ⬇ мягкий пол на s=3: не зануляем бонус, даже если опора на мир большая
+            # (на s>=4 оставляем как было)
+            sfree_eff = np.where(target_phase_vec == 3, 0.40 + 0.60 * sfree, sfree)
+
             pinch_step = self.b_pin_step * ((target_phase_vec >= 3) & pinch).astype(np.float32) \
-                        * g_close.astype(np.float32) * sfree
-            # лифт-степ: как было — с валидацией по ws
+                        * g_close.astype(np.float32) * sfree_eff
+
             lift_step  = self.b_lift_step * ((target_phase_vec >= 4) & lift_valid).astype(np.float32) * sfree
 
-            sparse_vec = sparse_vec + pinch_step + lift_step + pinch_force_step
+            # бонус за разгрузку от мира (Δws > 0) — стимулируем перенос нагрузки на хват
+            unload_step = 0.08 * (target_phase_vec >= 3).astype(np.float32) * support_gain
+
+            sparse_vec = sparse_vec + pinch_step + lift_step + unload_step + pinch_force_step
         else:
             sparse_vec = sparse_vec + pinch_force_step
+
 
 
         if self.keep_reach_until_pinch:
