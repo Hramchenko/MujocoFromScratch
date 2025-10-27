@@ -61,6 +61,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                  hold_steps: int = 6,
                  pinch_required: bool = True,
                  w_lift: float = 1.0,
+
+                 # --- Новые веса: плотный захват и анти-«один палец»
+                 w_grasp_dense: float = 1.5,
+                 onefinger_pen: float = 0.35,
+                 # follow-фильтры (чуть строже, чтобы не поощрять «тычки»)
+                 follow_vmin: float = 0.02,
+                 follow_cos_min: float = 0.6,
+
                  # бонусы за прохождение фаз (разово при первом достижении)
                  bonus_reach_far: float = 0.2,
                  bonus_reach_close: float = 0.4,
@@ -72,6 +80,11 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.hold_steps_default = int(hold_steps)
         self.pinch_required = bool(pinch_required)
         self.w_lift = float(w_lift)
+
+        self.w_grasp_dense = float(w_grasp_dense)
+        self.onefinger_pen = float(onefinger_pen)
+        self.follow_vmin = float(follow_vmin)
+        self.follow_cos_min = float(follow_cos_min)        
 
         self.bonus_reach_far = float(bonus_reach_far)
         self.bonus_reach_close = float(bonus_reach_close)
@@ -280,6 +293,36 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
+    # --- Сумма сил контактов по левой/правой створке; баланс 0..1 (1 = двусторонний) ---
+    def _bilateral_contact_balance(self):
+        """
+        Возвращает: balance(0..1), f_left, f_right.
+        Суммируем величину контактной силы (|fn|+|ft|) для контактов cube<->finger_L / cube<->finger_R.
+        """
+        if not getattr(self.base, "has_gripper", False):
+            return 1.0, 0.0, 0.0
+        m, d = self.base.model, self.base.data
+        cube_gid = self.base.cube_gid
+        left_set  = set(self.base.fing_l_gids)
+        right_set = set(self.base.fing_r_gids)
+        buf = np.zeros(6, dtype=np.float64)
+        fL = fR = 0.0
+        for i in range(int(d.ncon)):
+            con = d.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+            if cube_gid not in (g1, g2):
+                continue
+            mujoco.mj_contactForce(m, d, i, buf)
+            fn = abs(buf[0]); ft = (abs(buf[1]) + abs(buf[2]))
+            fmag = float(fn + ft)
+            other = g2 if g1 == cube_gid else g1
+            if other in left_set:
+                fL += fmag
+            elif other in right_set:
+                fR += fmag
+        denom = max(fL + fR, 1e-8)
+        balance = 2.0 * min(fL, fR) / denom   # 0..1
+        return float(balance), float(fL), float(fR)
 
     
     # ---------- reset ----------
@@ -472,7 +515,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
              "wshare", "wshare_prev", 
              "t_since_reset",
              "grasp_ever",
-             ]
+             
+             ],
+             optional_keys={"bilateral": np.array([0], dtype=np.float32)}
         )
 
         # PBRS (как в TouchCubeHER_Shaped)
@@ -508,6 +553,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
         other = F["other_penalty"][:, 0]
+
 
         # sparse по целевой фазе
 
@@ -549,9 +595,12 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         wshare = F["wshare"][:, 0]
         rshare = 1.0 - wshare
 
-        # Мягкий бонус за надёжный захват
+        # Плотный бонус за "надёжный захват" с учётом двустороннего контакта (0.2..1.0 множитель)
         grasp_score = F["grasp_score"][:, 0].astype(np.float32)
-        grasp_step  = 1.5 * ((target_phase_vec >= 3).astype(np.float32)) * grasp_score
+        bilat = np.clip(F["bilateral"][:, 0].astype(np.float32), 0.0, 1.0)
+        bilat_gate = 0.2 + 0.8 * bilat
+        grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
+                      * grasp_score * bilat_gate
 
 
 
@@ -591,13 +640,15 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Сколько «просела» высота за шаг (только вниз)
         z_drop = np.clip(z_prev - z_next, 0.0, 0.05)
 
-        # Штраф: чем сильнее просадка и чем дальше от pinch, тем больше минус
+        # Штраф: чем сильнее просадка и чем дальше от захвата, тем больше минус
         downpush_pen = - self.pushdown_pen * z_drop * (1.0 - grasp.astype(np.float32)) * late_mask_num
 
         # Мягкий анти-«опора мира при открытой клешне»: бьём только когда явно опираемся (ws высок)
         press_world_pen = - self.press_open_pen * np.clip(ws - 0.75, 0.0, 1.0) \
                         * (1.0 - grasp.astype(np.float32)) * late_mask_num
         
+        # Мягкий анти-«один палец по столу»: если опора мира высокая и двусторонность низкая — штраф
+        onefinger_pen = - self.onefinger_pen * (1.0 - bilat) * ws * (1.0 - grasp.astype(np.float32)) * late_mask_num
 
 
 
@@ -613,7 +664,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         else:
             phase_pbrs = 0.0        
 
-        total = sparse_vec + shaped + lift_term + phase_pbrs + other + downpush_pen + press_world_pen 
+        total = sparse_vec + shaped + lift_term + phase_pbrs + other + downpush_pen + press_world_pen + onefinger_pen
         return total.astype(np.float32)
 
     # ---------- step ----------
@@ -651,6 +702,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # надёжный захват
         grasp_ok, grasp_score, grasp_det = self._reliable_grasp(ws_now=ws)
 
+        # двусторонний контакт (для плотной награды и анти-«один палец»)
+        bilat, fL, fR = self._bilateral_contact_balance()
 
         # удержание надёжного захвата
         self._grasp_hold_streak = self._grasp_hold_streak + 1 if grasp_ok else 0
@@ -695,7 +748,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             "wshare": np.array([wshare], dtype=np.float32),
             "wshare_prev": np.array([wshare_prev], dtype=np.float32),
             "grasp_ever": np.array([1.0 if self._grasp_ever else 0.0], dtype=np.float32),
-            "t_since_reset": np.array([int(self._t_since_reset)], dtype=np.int32),            
+            "t_since_reset": np.array([int(self._t_since_reset)], dtype=np.int32),        
+            "bilateral": np.array([bilat], dtype=np.float32),
         }
 
 
@@ -874,8 +928,8 @@ def main():
 
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_20/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_18_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_18/0210000/"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_20/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_20_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_20/0090000/"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
