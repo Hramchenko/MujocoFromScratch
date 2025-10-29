@@ -1,0 +1,95 @@
+# trajectory_logger.py
+from pathlib import Path
+import os, json, numpy as np
+from stable_baselines3.common.callbacks import BaseCallback
+
+"""
+    # Добавь эти методы в env
+
+    def _ensure_ids(self):
+        if not hasattr(self, "_eef_site_id"):
+            self._eef_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "ee_center_site")  # поменяйте имя
+
+
+    # Возвращает словарь numpy-массивов/чисел для логгинга.
+    def get_debug_snapshot(self):
+        
+        self._ensure_ids()
+        m, d = self.model, self.data
+
+        snap = {
+            "t": float(d.time),
+            "qpos": d.qpos.copy(),                       # (nq,)
+            "qvel": d.qvel.copy(),                       # (nv,)
+            "ctrl": d.ctrl.copy(),                       # (nu,)
+            "qfrc_actuator": d.qfrc_actuator.copy(),     # (nv,) крутящие моменты/силы в DOF от актуаторов
+            "actuator_force": d.actuator_force.copy(),   # (nu,) сила/момент в каждом актуаторе
+            "qfrc_constraint": d.qfrc_constraint.copy(), # (nv,) контакты/ограничения
+            "cfrc_ext": d.cfrc_ext.copy().reshape(m.nbody, 6),  # (nbody, 6) внешн. сила/момент на каждом теле (мировые координаты)
+            "eef_xyz": d.site_xpos[self._eef_site_id].copy(),   # (3,)
+        }
+        # Если цель храните в среде:
+        if hasattr(self, "target_xyz"):
+            snap["target_xyz"] = np.array(self.target_xyz, dtype=float)
+            snap["to_target"] = snap["target_xyz"] - snap["eef_xyz"]
+        # (опционально) последняя награда/компоненты
+        if hasattr(self, "last_reward"):
+            snap["reward"] = float(self.last_reward)
+
+        return snap
+
+"""
+
+
+class TrajectoryLoggerCallback(BaseCallback):
+    def __init__(self, save_dir="logs/traj", store_every=1):
+        super().__init__()
+        self.save_dir = Path(save_dir)
+        self.save_dir.mkdir(parents=True, exist_ok=True)
+        self.store_every = int(store_every)
+
+    def _on_training_start(self) -> None:
+        n = self.training_env.num_envs
+        self._buffers = [[] for _ in range(n)]
+        self._ep_id = [0] * n
+
+    def _stack_and_save(self, env_idx):
+        snaps = self._buffers[env_idx]
+        if not snaps:
+            return
+        # превратим список словарей в словарь массивов вида (T, ...)
+        keys = snaps[0].keys()
+        ep = {}
+        for k in keys:
+            v0 = snaps[0][k]
+            if isinstance(v0, np.ndarray):
+                ep[k] = np.stack([s[k] for s in snaps], axis=0)
+            else:
+                ep[k] = np.array([s[k] for s in snaps])
+        meta = {
+            "env_idx": env_idx,
+            "episode_id": self._ep_id[env_idx],
+            "T": len(snaps),
+        }
+        fname = self.save_dir / f"env{env_idx:02d}_ep{self._ep_id[env_idx]:05d}.npz"
+        np.savez_compressed(fname, **ep, __meta__=json.dumps(meta))
+        self._buffers[env_idx].clear()
+        self._ep_id[env_idx] += 1
+
+    def _on_step(self) -> bool:
+        # Получаем снимки с каждого воркера
+        snaps = self.training_env.env_method("get_debug_snapshot")
+        dones = self.locals["dones"]  # np.ndarray shape (n_envs,)
+        step_idx = int(self.num_timesteps)
+
+        for i, snap in enumerate(snaps):
+            if step_idx % self.store_every == 0:
+                self._buffers[i].append(snap)
+            if dones[i]:
+                self._stack_and_save(i)
+        return True
+
+    def _on_training_end(self) -> None:
+        # Сохраняем хвосты незакрытых эпизодов
+        for i in range(self.training_env.num_envs):
+            self._stack_and_save(i)
