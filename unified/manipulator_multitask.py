@@ -155,6 +155,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._grasp_hold_streak = 0
         self.grasp_hold_steps = 3
 
+
+        
+
     def observation_extra_size(self):
         extra_dim = super().observation_extra_size()
 
@@ -517,13 +520,15 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
              "grasp_ever",
              
              ],
-             optional_keys={"bilateral": np.array([0], dtype=np.float32)}
+             optional_keys={"bilateral": np.array([0], dtype=np.float32), "cube_pos": np.array([np.inf, np.inf, np.inf], dtype=np.float32)}
         )
 
         # PBRS (как в TouchCubeHER_Shaped)
         phi_prev = self.pbrs.phi(desired, F["eef_prev"], F["elbow_z_prev"])
         phi_next = self.pbrs.phi(desired, F["eef"],     F["elbow_z"])
         shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)[:, 0]  # (B,)
+
+        grasp_relabel_ok = (np.linalg.norm(desired - F["cube_pos"], axis=1) < 0.03)
 
         # # лифтовый терм
         # dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)[:, 0]        # (B,)
@@ -536,8 +541,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # z_next = F["cube_z"][:, 0]
         # lift_term = self.w_lift * (gamma * z_next - z_prev)
 
-        grasp = F["grasp"][:, 0].astype(bool)
-        grasp_prev = (F["grasp_prev"][:, 0] > 0.5)
+        grasp = F["grasp"][:, 0].astype(bool) & grasp_relabel_ok
+        grasp_prev = (F["grasp_prev"][:, 0] > 0.5)  & grasp_relabel_ok
 
 
         # Лифт как фазовый PBRS: r = w_lift * (γ Φ_z' − Φ_z),
@@ -596,7 +601,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         rshare = 1.0 - wshare
 
         # Плотный бонус за "надёжный захват" с учётом двустороннего контакта (0.2..1.0 множитель)
-        grasp_score = F["grasp_score"][:, 0].astype(np.float32)
+        grasp_score = F["grasp_score"][:, 0].astype(np.float32)*grasp_relabel_ok.astype(np.float32)
         bilat = np.clip(F["bilateral"][:, 0].astype(np.float32), 0.0, 1.0)
         bilat_gate = 0.2 + 0.8 * bilat
         grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
@@ -750,6 +755,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             "grasp_ever": np.array([1.0 if self._grasp_ever else 0.0], dtype=np.float32),
             "t_since_reset": np.array([int(self._t_since_reset)], dtype=np.int32),        
             "bilateral": np.array([bilat], dtype=np.float32),
+            "cube_pos": self.base._cube_pos().copy()
         }
 
 
@@ -929,7 +935,7 @@ def main():
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_20/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_20_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_20/0090000/"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_20_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_20/0090000/"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
@@ -937,7 +943,7 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_21/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --lambda-energy 0"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_21/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --lambda-energy 0"""
 
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
