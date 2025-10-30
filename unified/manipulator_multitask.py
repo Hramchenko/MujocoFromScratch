@@ -569,8 +569,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
         # Но нам нужна именно sparse для target_phase -> вычислим поэлементно:
         #print("Ошибка target_phase_vec + Где награда за каждую стадию?")
-        target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.stage)
-        sparse_vec = np.full_like(d_abs, -1.0, dtype=np.float32)
+        #target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.stage)
+        #sparse_vec = np.full_like(d_abs, -1.0, dtype=np.float32)
         # векторные условия
         reach_far   = (d_abs < self.d_far)
         reach_close = (d_abs < self.d_close)
@@ -587,13 +587,16 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # валидные события стадии с учётом опоры о мир:
         lift_valid  = lift_ok & ((ws <= self.ws_lift_thresh) | (support_gain >= self.ws_drop_eps))
 
-        sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec == 2, np.where(reach_close, 0.0, -1.0), sparse_vec)
-        sparse_vec = np.where(target_phase_vec == 3, np.where(grasp,       0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec == 2, np.where(reach_close, 0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec == 3, np.where(grasp,       0.0, -1.0), sparse_vec)
         # enforce ws-gated success for s>=4
-        sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_valid, 0.0, -1.0), sparse_vec)
+        #sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_valid, 0.0, -1.0), sparse_vec)
         
+
+
+
 
 
         # доля МИРА в нагрузке (0..1); доля РОБОТА:
@@ -603,23 +606,23 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Плотный бонус за "надёжный захват" с учётом двустороннего контакта (0.2..1.0 множитель)
         grasp_score = F["grasp_score"][:, 0].astype(np.float32)*grasp_relabel_ok.astype(np.float32)
         bilat = np.clip(F["bilateral"][:, 0].astype(np.float32), 0.0, 1.0)
-        bilat_gate = 0.2 + 0.8 * bilat
-        grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
-                      * grasp_score * bilat_gate
+        # bilat_gate = 0.2 + 0.8 * bilat
+        # grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
+        #               * grasp_score * bilat_gate
+
+
+        sparse_vec = np.where(lift_valid, 0.0, -1.0).astype(np.float32)
+
+        # --- Stage-agnostic шаговые бонусы ---
+        sfree = (support_free ** self.ws_alpha).astype(np.float32)
+        grasp_step  = self.w_grasp_dense * grasp_score * (0.2 + 0.8 * bilat)  # без гейта по target_phase
+        lift_step   = self.b_lift_step * lift_valid.astype(np.float32) * sfree
+        unload_step = 0.08 * support_gain
+
+        sparse_vec = sparse_vec + lift_step + unload_step + grasp_step
 
 
 
-        if self.use_sparse_step_bonuses:
-            sfree = (support_free ** self.ws_alpha).astype(np.float32)
-            sfree_eff = np.where(target_phase_vec == 3, 0.40 + 0.60 * sfree, sfree)
-
-            # лифтовый шаг (как был), выгрузка, и наш grasp_step
-            lift_step  = self.b_lift_step * ((target_phase_vec >= 4) & lift_valid).astype(np.float32) * sfree
-            unload_step = 0.08 * (target_phase_vec >= 3).astype(np.float32) * support_gain
-
-            sparse_vec = sparse_vec + lift_step + unload_step + grasp_step
-        else:
-            sparse_vec = sparse_vec + grasp_step
 
 
 
@@ -627,14 +630,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if self.keep_reach_until_pinch:
             d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
             sigma = max(self.s3_reach_sigma, 1e-6)
-            phi_r_prev = np.exp(-d_abs_prev / sigma)
-            phi_r_next = np.exp(-d_abs      / sigma)
-            pbrs_reach = (phi_r_next - phi_r_prev)
-
-            mask_latched = ((target_phase_vec == 3)
-                            & (F["grasp_ever"][:, 0] < 0.5)
-                            & (F["t_since_reset"][:, 0] < self.s3_reach_window))
-            shaped = shaped + self.s3_reach_weight * pbrs_reach * mask_latched.astype(np.float32)
+            pbrs_reach = (np.exp(-d_abs / sigma) - np.exp(-d_abs_prev / sigma))
+            mask = ((F["grasp_ever"][:, 0] < 0.5) & (F["t_since_reset"][:, 0] < self.s3_reach_window))
+            shaped = shaped + self.s3_reach_weight * pbrs_reach * mask.astype(np.float32)
 
 
 
