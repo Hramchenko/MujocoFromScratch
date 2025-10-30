@@ -530,16 +530,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         grasp_relabel_ok = (np.linalg.norm(desired - F["cube_pos"], axis=1) < 0.03)
 
-        # # лифтовый терм
-        # dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)[:, 0]        # (B,)
-        # lift_term = self.w_lift * dcz
-
-
-        # # Лифт как PBRS: r = w_lift * (γ z' − z)
-        # gamma = float(getattr(self.pbrs, "gamma", 1.0))
-        # z_prev = F["cube_z_prev"][:, 0]
-        # z_next = F["cube_z"][:, 0]
-        # lift_term = self.w_lift * (gamma * z_next - z_prev)
 
         grasp = F["grasp"][:, 0].astype(bool) & grasp_relabel_ok
         grasp_prev = (F["grasp_prev"][:, 0] > 0.5)  & grasp_relabel_ok
@@ -568,12 +558,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
         # Но нам нужна именно sparse для target_phase -> вычислим поэлементно:
-        #print("Ошибка target_phase_vec + Где награда за каждую стадию?")
-        #target_phase_vec = F["target_phase"][:, 0] if "target_phase" in F else np.full_like(d_abs, self.stage)
-        #sparse_vec = np.full_like(d_abs, -1.0, dtype=np.float32)
         # векторные условия
-        reach_far   = (d_abs < self.d_far)
-        reach_close = (d_abs < self.d_close)
         lift_ok     = z_ok & (grasp | (not self.pinch_required))
         #print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
 
@@ -587,28 +572,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # валидные события стадии с учётом опоры о мир:
         lift_valid  = lift_ok & ((ws <= self.ws_lift_thresh) | (support_gain >= self.ws_drop_eps))
 
-        #sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   0.0, -1.0), sparse_vec)
-        #sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 0.0, -1.0), sparse_vec)
-        #sparse_vec = np.where(target_phase_vec == 2, np.where(reach_close, 0.0, -1.0), sparse_vec)
-        #sparse_vec = np.where(target_phase_vec == 3, np.where(grasp,       0.0, -1.0), sparse_vec)
-        # enforce ws-gated success for s>=4
-        #sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_valid, 0.0, -1.0), sparse_vec)
-        
-
-
-
-
-
-        # доля МИРА в нагрузке (0..1); доля РОБОТА:
-        wshare = F["wshare"][:, 0]
-        rshare = 1.0 - wshare
-
         # Плотный бонус за "надёжный захват" с учётом двустороннего контакта (0.2..1.0 множитель)
         grasp_score = F["grasp_score"][:, 0].astype(np.float32)*grasp_relabel_ok.astype(np.float32)
         bilat = np.clip(F["bilateral"][:, 0].astype(np.float32), 0.0, 1.0)
-        # bilat_gate = 0.2 + 0.8 * bilat
-        # grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
-        #               * grasp_score * bilat_gate
 
 
         sparse_vec = np.where(lift_valid, 0.0, -1.0).astype(np.float32)
@@ -792,8 +758,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # info для логов/HER
         info = dict(info_base)
         info.update(info_reward)
-        #info["z_target"] = [float(self._z_target)]
-        #info["pinch"] = [bool(pinch)]
         info["lift/hold_streak"] = int(self._lift_hold_streak)
         info["lift/flags"] = {
             "reach_far":   bool(flags[0]),
