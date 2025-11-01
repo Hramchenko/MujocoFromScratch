@@ -500,11 +500,183 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return score
 
 
+    # ---------- reward (батчевый для HER) ----------
+    def compute_reward(self, achieved, desired, info_list):
+        """
+        PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
+        Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
+        """
+        F = make_dict_of_arrays(
+            info_list,
+            ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
+             "other_penalty", "cube_z", "cube_z_prev", "z_target",
+             "grasp", "grasp_prev", "grasp_score",
+             "world_support", "world_support_prev",
+             "wshare", "wshare_prev", 
+             "t_since_reset",
+             "grasp_ever",
+             
+             ],
+             optional_keys={"bilateral": np.array([0], dtype=np.float32), "cube_pos": np.array([np.inf, np.inf, np.inf], dtype=np.float32)}
+        )
 
+        # PBRS (как в TouchCubeHER_Shaped)
+        phi_prev = self.pbrs.phi(desired, F["eef_prev"], F["elbow_z_prev"])
+        phi_next = self.pbrs.phi(desired, F["eef"],     F["elbow_z"])
+        shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)[:, 0]  # (B,)
+
+        grasp_relabel_ok = (np.linalg.norm(desired - F["cube_pos"], axis=1) < 0.03)
+
+        # # лифтовый терм
+        # dcz = (F["cube_z"] - F["cube_z_prev"]).astype(np.float32)[:, 0]        # (B,)
+        # lift_term = self.w_lift * dcz
+
+
+        # # Лифт как PBRS: r = w_lift * (γ z' − z)
+        # gamma = float(getattr(self.pbrs, "gamma", 1.0))
+        # z_prev = F["cube_z_prev"][:, 0]
+        # z_next = F["cube_z"][:, 0]
+        # lift_term = self.w_lift * (gamma * z_next - z_prev)
+
+        grasp = F["grasp"][:, 0].astype(bool) & grasp_relabel_ok
+        grasp_prev = (F["grasp_prev"][:, 0] > 0.5)  & grasp_relabel_ok
+
+
+        # Лифт как фазовый PBRS: r = w_lift * (γ Φ_z' − Φ_z),
+        # где Φ_z — количество достигнутых «высотных ступеней» (0..4).
+        gamma = float(getattr(self.pbrs, "gamma", 1.0))
+        z_prev    = F["cube_z_prev"][:, 0]
+        z_next    = F["cube_z"][:, 0]
+        z_target  = F["z_target"][:, 0]
+        phi_z_prev = grasp_prev.astype(np.float32)*self._z_phase_potential_vec(z_prev, z_target)     # (B,)
+        phi_z_next = grasp.astype(np.float32)*self._z_phase_potential_vec(z_next, z_target)     # (B,)
+        lift_term  = self.w_lift * (gamma * phi_z_next - phi_z_prev)   # (B,)
+
+
+
+        other = F["other_penalty"][:, 0]
+
+
+        # sparse по целевой фазе
+
+        z_ok  = (F["cube_z"][:, 0] >= F["z_target"][:, 0])
+        # оценим дистанцию из achieved/desired (абсолютные eef/cube как у родителя)
+        d_abs = np.linalg.norm(achieved - desired, axis=-1)
+
+        # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
+        # Но нам нужна именно sparse для target_phase -> вычислим поэлементно:
+        #print("Ошибка target_phase_vec + Где награда за каждую стадию?")
+        # векторные условия
+        reach_far   = (d_abs < self.d_far)
+        reach_close = (d_abs < self.d_close)
+        lift_ok     = z_ok & (grasp | (not self.pinch_required))
+        #print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
+
+
+        ws      = F["world_support"][:, 0]
+        ws_prev = F["world_support_prev"][:, 0]
+
+        support_free = np.clip(1.0 - ws, 0.0, 1.0)                # 0: держит мир, 1: держит хват
+        support_gain = np.clip(ws_prev - ws, 0.0, 1.0)            # разгрузка от мира за шаг
+
+        # валидные события стадии с учётом опоры о мир:
+        lift_valid  = lift_ok & ((ws <= self.ws_lift_thresh) | (support_gain >= self.ws_drop_eps))
+
+        target_phase_vec = np.zeros_like(d_abs, dtype=np.uint32)
+        target_phase_vec[reach_far] = 1
+        target_phase_vec[reach_close] = 3
+        target_phase_vec[grasp] = 4
+
+
+
+        sparse_vec = np.full_like(d_abs, 0, dtype=np.float32)
+        sparse_vec = np.where(target_phase_vec <= 0, np.where(reach_far,   1, 0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 1, np.where(reach_close, 2, 0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 2, np.where(reach_close, 2, 0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec == 3, np.where(grasp,       10, 0), sparse_vec)
+        sparse_vec = np.where(target_phase_vec >= 4, np.where(lift_valid, 20, 0), sparse_vec)
+        
+
+
+
+        # Плотный бонус за "надёжный захват" с учётом двустороннего контакта (0.2..1.0 множитель)
+        grasp_score = F["grasp_score"][:, 0].astype(np.float32)*grasp_relabel_ok.astype(np.float32)
+        bilat = np.clip(F["bilateral"][:, 0].astype(np.float32), 0.0, 1.0)
+        bilat_gate = 0.2 + 0.8 * bilat
+        grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
+                      * grasp_score * bilat_gate
+
+
+
+        if self.use_sparse_step_bonuses:
+            sfree = (support_free ** self.ws_alpha).astype(np.float32)
+            sfree_eff = np.where(target_phase_vec == 3, 0.40 + 0.60 * sfree, sfree)
+
+            # лифтовый шаг (как был), выгрузка, и наш grasp_step
+            lift_step  = self.b_lift_step * ((target_phase_vec >= 4) & lift_valid).astype(np.float32) * sfree_eff
+            unload_step = 0.08 * (target_phase_vec >= 3).astype(np.float32) * support_gain
+
+            sparse_vec = sparse_vec + lift_step + unload_step + grasp_step
+        else:
+            sparse_vec = sparse_vec + grasp_step
+
+
+
+
+        if self.keep_reach_until_pinch:
+            d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
+            sigma = max(self.s3_reach_sigma, 1e-6)
+            phi_r_prev = np.exp(-d_abs_prev / sigma)
+            phi_r_next = np.exp(-d_abs      / sigma)
+            pbrs_reach = (phi_r_next - phi_r_prev)
+
+            mask_latched = ((target_phase_vec == 3)
+                            & (F["grasp_ever"][:, 0] < 0.5)
+                            & (F["t_since_reset"][:, 0] < self.s3_reach_window))
+            shaped = shaped + self.s3_reach_weight * pbrs_reach * mask_latched.astype(np.float32)
+
+
+
+
+        # --- Анти-«прижим вниз без pinch» (только для s>=3) ---
+        late_mask_num = (target_phase_vec >= 3).astype(np.float32)
+
+        # Сколько «просела» высота за шаг (только вниз)
+        z_drop = np.clip(z_prev - z_next, 0.0, 0.05)
+
+        # Штраф: чем сильнее просадка и чем дальше от захвата, тем больше минус
+        downpush_pen = - self.pushdown_pen * z_drop * (1.0 - grasp.astype(np.float32)) * late_mask_num
+
+        # Мягкий анти-«опора мира при открытой клешне»: бьём только когда явно опираемся (ws высок)
+        press_world_pen = - self.press_open_pen * np.clip(ws - 0.75, 0.0, 1.0) \
+                        * (1.0 - grasp.astype(np.float32)) * late_mask_num
+        
+        # Мягкий анти-«один палец по столу»: если опора мира высокая и двусторонность низкая — штраф
+        onefinger_pen = - self.onefinger_pen * (1.0 - bilat) * ws * (1.0 - grasp.astype(np.float32)) * late_mask_num
+
+        last_phases_penalties = (downpush_pen + press_world_pen + onefinger_pen).clip(-100, 100)
+        last_phases_penalties = last_phases_penalties + (1 - late_mask_num)*np.full_like(last_phases_penalties, -100)
+
+
+
+        # >>> ФАЗОВЫЙ PBRS (добавка): поэтапное поощрение
+        if self.use_phase_pbrs:
+            d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
+            
+            z_ok_prev  = (F["cube_z_prev"][:, 0] >= F["z_target"][:, 0])
+
+            phi_phase_prev = self._phase_potential_vec(d_abs_prev, grasp_prev, z_ok_prev)
+            phi_phase_next = self._phase_potential_vec(d_abs,  grasp, z_ok)
+            phase_pbrs = self.w_phase * (gamma * phi_phase_next - phi_phase_prev)
+        else:
+            phase_pbrs = 0.0        
+
+        total = sparse_vec + shaped + lift_term + phase_pbrs + other + last_phases_penalties
+        return total.astype(np.float32)
 
 
     # ---------- reward (батчевый для HER) ----------
-    def compute_reward(self, achieved, desired, info_list):
+    def compute_reward_curr(self, achieved, desired, info_list):
         """
         PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
         Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
@@ -897,7 +1069,7 @@ def main():
     # cmd_string = """ --ckpt-dir ./checkpoints/experiment_9/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --ckpt-path ./checkpoints/experiment_8_cont/0090000 --resume --curriculum-start 2 --learning-starts 5000"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_20/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_20_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_20/0090000/"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_20_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_20/0090000/"""
 
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_15/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000"""
 
@@ -905,7 +1077,7 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_21/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --lambda-energy 0"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_25/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
