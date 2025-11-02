@@ -83,8 +83,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         self.w_grasp_dense = float(w_grasp_dense)
         self.onefinger_pen = float(onefinger_pen)
-        self.follow_vmin = float(follow_vmin)
-        self.follow_cos_min = float(follow_cos_min)        
 
         self.bonus_reach_far = float(bonus_reach_far)
         self.bonus_reach_close = float(bonus_reach_close)
@@ -145,17 +143,17 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._ema_world_support = 0.0
 
         # пороги события
-        self.follow_vmin = 0.02        # м/с: хват должен реально двигаться
-        self.follow_cos_min = 0.7      # косинусное сходство скоростей
-        self.support_max_frac = 0.25   # какую долю "мира" допускаем
-        self.grasp_score_min = 0.65    # порог итогового grasp_score
+        self.follow_vmin = 0.005        # м/с: хват должен реально двигаться
+        self.follow_cos_min = 0.5      # косинусное сходство скоростей
+        self.support_max_frac = 0.35   # какую долю "мира" допускаем
+        self.grasp_score_min = 0.55    # порог итогового grasp_score
         self.recent_touch_horizon = 6  # шагов для "двустороннего" касания (если есть клешня)
 
         # удержание события на стадии (как раньше у pinch)
         self._grasp_hold_streak = 0
-        self.grasp_hold_steps = 3
 
 
+        self.grasp_hold_steps = 2
         
 
     def observation_extra_size(self):
@@ -278,22 +276,52 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             return bool(self.base._pinch_both_fingers_on_cube())
         return True  # без клешни — не гейтим
 
-    def _reliable_grasp(self, ws_now: float):
-        """
-        Возвращает (ok:bool, score:float, details:dict).
-        Использует:
-         - follow_score (EMA),
-         - world_support (EMA),
-         - двусторонние касания (если есть).
-        """
-        # сгладим world_support
-        self._ema_world_support = (1 - self._ema_beta) * self._ema_world_support + self._ema_beta * float(ws_now)
-        follow = self._follow_score()
-        support = float(self._ema_world_support)
-        grasp_score = follow * (1.0 - support)
-        ok = (grasp_score >= self.grasp_score_min) and (support <= self.support_max_frac) and self._recent_two_finger_touches()
-        return ok, float(grasp_score), {"follow": float(follow), "world_support": support}
+    # def _reliable_grasp(self, ws_now: float):
+    #     """
+    #     Возвращает (ok:bool, score:float, details:dict).
+    #     Использует:
+    #      - follow_score (EMA),
+    #      - world_support (EMA),
+    #      - двусторонние касания (если есть).
+    #     """
+    #     # сгладим world_support
+    #     self._ema_world_support = (1 - self._ema_beta) * self._ema_world_support + self._ema_beta * float(ws_now)
+    #     follow = self._follow_score()
+    #     support = float(self._ema_world_support)
+    #     grasp_score = follow * (1.0 - support)
+    #     ok = (grasp_score >= self.grasp_score_min) and (support <= self.support_max_frac) and self._recent_two_finger_touches()
+    #     return ok, float(grasp_score), {"follow": float(follow), "world_support": support}
 
+    def _reliable_grasp(self, ws_now: float):
+        # EMA — только для логов/награды, не для жёсткого гейтинга
+        self._ema_world_support = (1 - self._ema_beta) * self._ema_world_support + self._ema_beta * float(ws_now)
+
+        ve, vo, _ = self._instant_velocities()
+        ve_n = float(np.linalg.norm(ve))
+        vo_n = float(np.linalg.norm(vo))
+        cos = float(np.dot(ve, vo) / max(ve_n * vo_n, 1e-6))
+
+        moving = ve_n >= self.follow_vmin
+        if moving:
+            rel_err = float(np.linalg.norm(vo - ve) / (ve_n + 1e-6))
+            base = float(np.clip(1.0 - rel_err, 0.0, 1.0))
+            dir_gate = float(np.clip((cos - self.follow_cos_min) / (1.0 - self.follow_cos_min + 1e-6), 0.0, 1.0))
+            s = base * dir_gate
+        else:
+            # Статичный хват: оба почти неподвижны и есть двустороннее касание
+            s = 1.0 if (vo_n < self.follow_vmin * 0.6 and self._recent_two_finger_touches()) else 0.0
+
+        # EMA — сгладим только для отчётности
+        self._ema_follow = (1 - self._ema_beta) * self._ema_follow + self._ema_beta * s
+
+        support_now = float(ws_now)  # моментальное значение для гейтинга
+        ok = ((self._ema_follow >= self.grasp_score_min) or (s >= self.grasp_score_min)) \
+            and (support_now <= self.support_max_frac) \
+            and self._recent_two_finger_touches()
+
+        return ok, float(self._ema_follow), {"follow": float(self._ema_follow),
+                                            "world_support": support_now,
+                                            "cos": cos, "ve": ve_n, "vo": vo_n}
 
 
     # --- Сумма сил контактов по левой/правой створке; баланс 0..1 (1 = двусторонний) ---
@@ -655,8 +683,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Мягкий анти-«один палец по столу»: если опора мира высокая и двусторонность низкая — штраф
         onefinger_pen = - self.onefinger_pen * (1.0 - bilat) * ws * (1.0 - grasp.astype(np.float32)) * late_mask_num
 
-        last_phases_penalties = (downpush_pen + press_world_pen + onefinger_pen).clip(-100, 100)
-        last_phases_penalties = last_phases_penalties + (1 - late_mask_num)*np.full_like(last_phases_penalties, -100)
+        last_phases_penalties = (downpush_pen + press_world_pen + onefinger_pen).clip(-10, 10)
+        last_phases_penalties = last_phases_penalties + (1 - late_mask_num)*np.full_like(last_phases_penalties, -10)
 
 
 
@@ -725,7 +753,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         bilat, fL, fR = self._bilateral_contact_balance()
 
         # удержание надёжного захвата
-        self._grasp_hold_streak = self._grasp_hold_streak + 1 if grasp_ok else 0
+        self._grasp_hold_streak = self._grasp_hold_streak + 1 if grasp_ok else max(0, self._grasp_hold_streak - 1)
         grasp_state = (self._grasp_hold_streak >= self.grasp_hold_steps)
         # latched-флаг для shaping
         self._grasp_ever = self._grasp_ever or bool(grasp_state)
@@ -962,8 +990,8 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_26/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_25_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_25_cont/0060000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_26/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_26_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_26/0090000"""
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
 
