@@ -87,10 +87,10 @@ class TouchCube3DOF(gym.Env):
             # на всякий случай, если остался шарик eef_geom
             self.eef_gids = [self.eef_gid] if self.eef_gid != -1 else []
 
-        self.tau_yaw = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_yaw")
-        self.tau_pitch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_pitch")
-        self.tau_elbow = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_elbow")
-        self.tau_grip = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tay_grip") if self.has_gripper else None
+        self.tau_yaw = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tau_yaw")
+        self.tau_pitch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tau_pitch")
+        self.tau_elbow = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tau_elbow")
+        self.tau_grip = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tau_grip") if self.has_gripper else None
 
         self.joint_effort_ids = [self.tau_yaw, self.tau_pitch, self.tau_elbow] + ([self.tau_grip] if self.has_gripper else [])
 
