@@ -193,11 +193,12 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.suffix_bank_capacity = 200   # сколько эпизодов с успехом хранить
 
         # шум (небольшой), чтобы не переобучаться на ровно тот же кадр
-        self.noise_cube_pos = 0.005   # м
-        self.noise_cube_vel = 0.05    # м/с
-        self.noise_arm_q   = 0.02     # рад
-        self.noise_arm_dq  = 0.20     # рад/с
-        self.noise_grip_q  = 0.03     # рад
+        noise_alpha = 0.5
+        self.noise_cube_pos = 0.005*noise_alpha   # м
+        self.noise_cube_vel = 0.05*noise_alpha    # м/с
+        self.noise_arm_q   = 0.02*noise_alpha     # рад
+        self.noise_arm_dq  = 0.20*noise_alpha     # рад/с
+        self.noise_grip_q  = 0.03*noise_alpha     # рад
 
         # адреса для freejoint куба (qpos:7, qvel:6) — чтобы вносить шум точечно
         jid_cube_free = mujoco.mj_name2id(self.base.model, mujoco.mjtObj.mjOBJ_JOINT, "cube_free")
@@ -560,6 +561,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # создаём группу при первом успехе этого root_id
         if rid not in self._suffix_groups:
+            if len(self._suffix_groups) % 3 == 0:
+                print(f"Replay groups count: {len(self._suffix_groups)}")
             from collections import deque
             self._suffix_groups[rid] = deque(maxlen=self.suffix_per_group_capacity)
             self._suffix_group_order.append(rid)
@@ -567,6 +570,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             while len(self._suffix_group_order) > self.suffix_groups_capacity:
                 old = self._suffix_group_order.popleft()
                 self._suffix_groups.pop(old, None)
+        else:
+            print(f"Adding to {rid} with {len(self._suffix_groups[rid])} tracks.")
 
         group = self._suffix_groups[rid]
 
@@ -622,7 +627,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # --- Suffix replay reset (только в тренировке) ---
         self._ep_state_ring.clear()
-        if self._train_mode and self._suffix_groups:
+        if self._suffix_groups: # and (self._train_mode):
             import random
             if random.random() < self.suffix_replay_prob:
                 rid, st = self._suffix_sample()
@@ -638,7 +643,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                     info["z_target"] = float(self._z_target)
                     info["target_phase"] = int(self._train_stage)
                     info["reset_mode"] = "suffix"
+                    print("reading from bank")
                     return self._pack(obs_vec), info
+                else:
+                    print("Bank has no tracks.")
 
         # обычный путь: НОВЫЙ «корень»
         self._ep_root_id = self._root_counter
@@ -1295,7 +1303,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             info.pop("is_success", None)
             info.pop("is_success_stage", None)
 
-        if term_success:
+        if term_success and (self.stage >= 3):
             self._push_success_suffixes()    
 
         return self._pack(obs_vec), float(r), term, trunc, info
