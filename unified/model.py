@@ -41,7 +41,7 @@ MJCF = f"""
           <geom name="eef_ball" type="sphere" size="0.022" material="mat_eef" contype="1" conaffinity="1"/>
           <geom name="palm"     type="box"    size="0.040 0.015 0.012" pos="0.055 0 -0.010" material="mat_fing"
                  contype="1" conaffinity="1"/>
-          <site name="eef_site" pos="0.090 0 0" size="0.006" rgba="1 1 1 0.12"/>
+          <site name="eef_site" pos="0.115 0 0" size="0.006" rgba="1 1 1 0.12"/>
 
           <!-- Левая створка "U": шарнир вокруг +Z -->
           <body name="finger_left" pos="0.050  0.040 0">
