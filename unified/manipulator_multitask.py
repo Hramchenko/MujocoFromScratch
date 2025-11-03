@@ -627,7 +627,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
     # ---------- reward (батчевый для HER) ----------
-    def compute_reward(self, achieved, desired, info_list):
+    def compute_reward_gpt(self, achieved, desired, info_list):
         """
         PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
         Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
@@ -759,7 +759,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
     # ---------- reward (батчевый для HER) ----------
-    def compute_reward_my_mod(self, achieved, desired, info_list):
+    def compute_reward(self, achieved, desired, info_list):
         """
         PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
         Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
@@ -1246,7 +1246,7 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_27/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_28/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_26_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_26/0090000"""
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
