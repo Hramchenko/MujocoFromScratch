@@ -202,6 +202,25 @@ class TouchCube3DOF(gym.Env):
         cube_pos = (x, y, z)        
         return self.reset_(cube_pos=cube_pos, seed=seed, options=options)
 
+
+    # === State snapshot / restore (для backplay) ===
+    def get_mj_state(self) -> dict:
+        return {
+            "qpos": self.data.qpos.copy(),
+            "qvel": self.data.qvel.copy(),
+            "ctrl": self.data.ctrl.copy(),
+        }
+
+    def set_mj_state(self, state: dict):
+        self.data.qpos[:] = state["qpos"]
+        self.data.qvel[:] = state["qvel"]
+        self.data.ctrl[:] = state["ctrl"]
+        mujoco.mj_forward(self.model, self.data)
+        # обновим служебные поля
+        self._prev_cube_pos = self._cube_pos().copy()
+
+
+
     def step(self, action):
         action = np.clip(action, -1.0, 1.0).astype(np.float64)
 

@@ -133,7 +133,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.s3_reach_sigma  = 0.06      # м, φ(d)=exp(-d/σ)
         self.s3_reach_weight = 0.25      # доля от веса reach на s=2
 
- 
+        from collections import deque
 
         # --- Reliable Grasp: object follows gripper without world support ---
         self._hist_len = 8
@@ -187,6 +187,45 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.w_press = 0.8      # штраф за опору на мир (не дискретный, а непрерывный)
         # self.w_share можно не вводить: используем уже существующий onefinger_pen через (1 - bilat)
 
+        # ---- Suffix Replay (Backplay) конфиг ----
+        self.suffix_replay_prob = 0.30   # вероятность стартовать эпизод из «хвоста» успеха
+        self.suffix_horizons_sec = [1.0, 2.0]  # брать снимки за 1–2 c до финала
+        self.suffix_bank_capacity = 200   # сколько эпизодов с успехом хранить
+
+        # шум (небольшой), чтобы не переобучаться на ровно тот же кадр
+        self.noise_cube_pos = 0.005   # м
+        self.noise_cube_vel = 0.05    # м/с
+        self.noise_arm_q   = 0.02     # рад
+        self.noise_arm_dq  = 0.20     # рад/с
+        self.noise_grip_q  = 0.03     # рад
+
+        # адреса для freejoint куба (qpos:7, qvel:6) — чтобы вносить шум точечно
+        jid_cube_free = mujoco.mj_name2id(self.base.model, mujoco.mjtObj.mjOBJ_JOINT, "cube_free")
+        self._cube_qadr = int(self.base.model.jnt_qposadr[jid_cube_free])  # qpos-адрес
+        self._cube_dadr = int(self.base.model.jnt_dofadr[jid_cube_free])   # qvel-адрес
+
+        # предрасчёт горизонтов ...
+        self._h_steps = [
+            max(1, int(sec / (self.base.dt * self.base.substeps)))
+            for sec in self.suffix_horizons_sec
+        ]
+
+        # буфер кадров эпизода
+        from collections import deque
+        self._ep_state_ring = deque(maxlen=max(self._h_steps) + 5)
+
+        # --- ГРУППОВЫЙ банк: root_id -> deque[снапшоты]
+        self.suffix_groups_capacity = 120                 # макс. число уникальных "корневых" траекторий
+        self.suffix_per_group_capacity = max(6, len(self._h_steps) * 3)  # сколько кадров храним на группу
+        self._suffix_groups: dict[int, deque] = {}        # {root_id: deque([state_dict, ...])}
+        self._suffix_group_order = deque()                # FIFO порядок для выселения групп при переполнении
+
+        # учёт корней эпизодов
+        self._root_counter = 0
+        self._ep_root_id: int | None = None
+
+        # флаг тренировочного режима
+        self._train_mode = True
 
 
 
@@ -454,6 +493,97 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return g_eff, phi_grip, details
 
 
+    def _snapshot_state(self) -> dict:
+        # снимок полного состояния MuJoCo-базы
+        return self.base.get_mj_state()
+    
+    def _suffix_sample(self):
+        """Равновероятно по root-группам, затем случайный кадр внутри группы.
+        Возвращает (root_id, deepcopy(state)) или (None, None) если пусто."""
+        import random
+        if not self._suffix_groups:
+            return None, None
+        roots = list(self._suffix_groups.keys())
+        rid = random.choice(roots)
+        group = self._suffix_groups.get(rid, None)
+        if not group:
+            return None, None
+        st0 = random.choice(list(group))
+        # глубокая копия, чтобы не испортить банк при _perturb_inplace
+        st = {"qpos": st0["qpos"].copy(), "qvel": st0["qvel"].copy(), "ctrl": st0["ctrl"].copy()}
+        return rid, st    
+
+    def _perturb_inplace(self, st: dict):
+        # лёгкий шум: рука + свободный куб
+        qpos = st["qpos"]; qvel = st["qvel"]
+
+        # 1) Рука (3 DOF) и схват
+        qpos[:3] += np.random.normal(0.0, self.noise_arm_q, size=3)
+        qvel[:3] += np.random.normal(0.0, self.noise_arm_dq, size=3)
+        if self.base.has_gripper and qpos.shape[0] >= 4:
+            qpos[3] += np.random.normal(0.0, self.noise_grip_q)
+            qvel[3] += np.random.normal(0.0, self.noise_arm_dq)
+
+        # 2) Куб (freejoint: pos(3)+quat(4), vel(6))
+        i = self._cube_qadr; j = self._cube_dadr
+        # сдвинем позицию, скорость — слегка; ориентацию не трогаем (кватернион — нормирован)
+        qpos[i:i+3] += np.random.normal(0.0, self.noise_cube_pos, size=3)
+        qvel[j:j+3] += np.random.normal(0.0, self.noise_cube_vel, size=3)
+
+    def _restore_state(self, st: dict):
+        # восстановление с прогоном forward и служебными сбросами
+        self.base.set_mj_state(st)
+        mujoco.mj_forward(self.base.model, self.base.data)
+        # после восстановления обновим некоторые лэчи
+        self._kin_hist.clear()
+        self._ema_follow = 0.0
+        self._ema_world_support = 0.0
+        self._grasp_hold_streak = 0
+        self._grasp_ever = False
+        self._grip_phi_last = 0.0
+        self._t_since_reset = 0
+
+    def _record_step_state(self):
+        # вызываем каждый step — складываем снимки в кольцо
+        self._ep_state_ring.append(self._snapshot_state())
+
+    def _push_success_suffixes(self):
+        if not self._ep_state_ring:
+            return
+
+        # определяем корень; на всякий случай создадим, если его ещё нет
+        rid = self._ep_root_id
+        if rid is None:
+            rid = self._root_counter
+            self._root_counter += 1
+            self._ep_root_id = rid
+
+        # создаём группу при первом успехе этого root_id
+        if rid not in self._suffix_groups:
+            from collections import deque
+            self._suffix_groups[rid] = deque(maxlen=self.suffix_per_group_capacity)
+            self._suffix_group_order.append(rid)
+            # выселение старых групп при переполнении
+            while len(self._suffix_group_order) > self.suffix_groups_capacity:
+                old = self._suffix_group_order.popleft()
+                self._suffix_groups.pop(old, None)
+
+        group = self._suffix_groups[rid]
+
+        last_idx = len(self._ep_state_ring) - 1
+        for h in self._h_steps:
+            if last_idx - h >= 0:
+                st0 = self._ep_state_ring[last_idx - h]
+                # глубокая копия
+                group.append({
+                    "qpos": st0["qpos"].copy(),
+                    "qvel": st0["qvel"].copy(),
+                    "ctrl": st0["ctrl"].copy(),
+                })
+
+
+
+
     # ---------- reset ----------
     def reset(self, *, seed=None, options=None):
         # переспаун через родителя (он спаунит куб и считает PBRS)
@@ -469,8 +599,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # прокинем в info цели лифта — важно для HER (copy_info_dict=True при создании буфера)
         info = dict(info) if isinstance(info, dict) else {}
-        info["z_target"] = float(self._z_target)
-        info["target_phase"] = int(self._train_stage)
+
 
         
 
@@ -491,6 +620,33 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._grasp_ever = False
         self._grip_phi_last = 0.0
 
+        # --- Suffix replay reset (только в тренировке) ---
+        self._ep_state_ring.clear()
+        if self._train_mode and self._suffix_groups:
+            import random
+            if random.random() < self.suffix_replay_prob:
+                rid, st = self._suffix_sample()
+                if st is not None:
+                    self._perturb_inplace(st)
+                    self._restore_state(st)
+                    self._ep_root_id = int(rid)  # ВАЖНО: успехи реплея идут в ту же группу-«корень»
+                    # пересобираем obs/info без base.reset_
+                    obs_vec = self.base._get_obs()
+                    cube_z = float(self.base._cube_pos()[2])
+                    self._z_target = cube_z + self.lift_h
+                    info = dict(info) if isinstance(info, dict) else {}
+                    info["z_target"] = float(self._z_target)
+                    info["target_phase"] = int(self._train_stage)
+                    info["reset_mode"] = "suffix"
+                    return self._pack(obs_vec), info
+
+        # обычный путь: НОВЫЙ «корень»
+        self._ep_root_id = self._root_counter
+        self._root_counter += 1
+
+        info["z_target"] = float(self._z_target)
+        info["target_phase"] = int(self._train_stage)
+        info["reset_mode"] = "normal"
         return obs, info
     
     def _phase_potential_vec(self, d_abs, grasp, z_ok):
@@ -994,6 +1150,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # обновим историю для follow
         self._update_kin_hist()
+
+        self._record_step_state()
+
         # надёжный захват
         grasp_ok, grasp_score, grasp_det = self._reliable_grasp(ws_now=ws)
 
@@ -1136,6 +1295,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             info.pop("is_success", None)
             info.pop("is_success_stage", None)
 
+        if term_success:
+            self._push_success_suffixes()    
+
         return self._pack(obs_vec), float(r), term, trunc, info
 
     def _other_phi(self) -> float:
@@ -1201,6 +1363,7 @@ def build_pick_and_hold(args, train_mode: bool) -> gym.Env:
         pinch_required=True,
         w_lift=1.0,
     )
+    env._train_mode = bool(train_mode)
     setattr(env, "task_name", "lift")
     return env
 
@@ -1263,8 +1426,8 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_29/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_26_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_26/0090000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_29/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_29_cont/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path   ./checkpoints/experiment_29/0270000"""
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
 
