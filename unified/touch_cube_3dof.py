@@ -339,21 +339,48 @@ class TouchCube3DOF(gym.Env):
                 return True
         return False
 
-    def _cube_push_penalty(self, prev_cube: np.ndarray, curr_cube: np.ndarray):
+    # def _cube_push_penalty(self, prev_cube: np.ndarray, curr_cube: np.ndarray):
+    #     bad_touch = False
+    #     for i in range(self.data.ncon):
+    #         con = self.data.contact[i]
+    #         g1, g2 = con.geom1, con.geom2
+    #         if (g1 == self.cube_gid and g2 in self.arm_non_eef_gids) or \
+    #            (g2 == self.cube_gid and g1 in self.arm_non_eef_gids):
+    #             bad_touch = True
+    #             break
+    #     disp = float(np.linalg.norm(curr_cube - prev_cube))
+    #     step_time = self.dt * self.substeps
+    #     speed = disp / step_time if step_time > 0 else 0.0
+    #     push_pen = 0.0
+    #     if bad_touch:
+    #         push_pen = self.push_pen_contact + self.push_pen_disp * disp + self.push_pen_vel * speed
+    #     return bad_touch, push_pen, disp, speed
+
+
+    def _cube_push_penalty(self, prev_cube, curr_cube):
         bad_touch = False
+        bilat = self._pinch_both_fingers_on_cube()  # уже есть в классе
+
+        # считаем любое соприкосновение С МИРОМ РОБОТА плохим, если это ещё НЕ пинч
         for i in range(self.data.ncon):
             con = self.data.contact[i]
             g1, g2 = con.geom1, con.geom2
-            if (g1 == self.cube_gid and g2 in self.arm_non_eef_gids) or \
-               (g2 == self.cube_gid and g1 in self.arm_non_eef_gids):
+            is_cube = (g1 == self.cube_gid) or (g2 == self.cube_gid)
+            is_robot = (g1 in self.arm_non_eef_gids or g1 in self.eef_gids or
+                        g2 in self.arm_non_eef_gids or g2 in self.eef_gids)
+            if is_cube and is_robot and not bilat:
                 bad_touch = True
                 break
+
         disp = float(np.linalg.norm(curr_cube - prev_cube))
         step_time = self.dt * self.substeps
         speed = disp / step_time if step_time > 0 else 0.0
+
         push_pen = 0.0
         if bad_touch:
+            # усиливаем штраф: контакт без пинча = «плохой толчок»
             push_pen = self.push_pen_contact + self.push_pen_disp * disp + self.push_pen_vel * speed
+
         return bad_touch, push_pen, disp, speed
 
 
