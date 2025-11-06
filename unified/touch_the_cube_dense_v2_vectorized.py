@@ -169,8 +169,12 @@ class TouchCubeHER_Shaped(gym.Env):
         extra_dim = self.observation_extra_size()
         self._obs_dim = self._obs_dim_base + extra_dim
 
+        self._action_dim_base = int(self.base.action_space.shape[0])
+
+        self._action_dim = self._action_dim_base + self.action_extra_size()
+
         # объявляем обновлённое пространство наблюдений
-        self.action_space = self.base.action_space
+        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(self._action_dim,), dtype=np.float32)
         self.observation_space = spaces.Dict({
             "observation":  spaces.Box(-np.inf, np.inf, (self._obs_dim,), np.float32),
             "achieved_goal": spaces.Box(-np.inf, np.inf, (3,), np.float32),
@@ -182,7 +186,7 @@ class TouchCubeHER_Shaped(gym.Env):
         self.mj = mujoco
         self.elbow_bid = self.mj.mj_name2id(self.base.model, self.mj.mjtObj.mjOBJ_BODY, "elbow")
 
-        self._a_prev = np.zeros(self.action_space.shape, dtype=np.float64)
+        self._a_prev = None
         self._succ_streak = 0
         self._ever_success = False  # <- успех «когда-либо в эпизоде»
 
@@ -195,6 +199,9 @@ class TouchCubeHER_Shaped(gym.Env):
         if self._obs_flags["stage1h"] and self._obs_stage1h_n > 0:
             extra_dim += self._obs_stage1h_n
         return extra_dim
+    
+    def action_extra_size(self) -> int:
+        return 0
 
     # --- Goal API: цель — обнулить (cube-eef) ---
     def compute_reward(self, achieved, desired, info):
@@ -297,7 +304,7 @@ class TouchCubeHER_Shaped(gym.Env):
         cube_pos = (x, y, z)        
         obs_vec, info = self.base.reset_(cube_pos=cube_pos, seed=seed, options=options)
 
-        self._a_prev.fill(0.0)
+        self._a_prev = None
         self._succ_streak = 0
         self._ever_success = False
 
@@ -308,15 +315,22 @@ class TouchCubeHER_Shaped(gym.Env):
     def reset_ema(self):
         self._ema_obs = None
 
-    def step(self, action):
+    def init_action(self, action):
         a = np.asarray(action, dtype=np.float64) * self.action_scale_mul
         if self.action_smooth < 1.0:
-            beta = float(self.action_smooth)
-            a = (1.0 - beta) * self._a_prev + beta * a
+            if self._a_prev is None:
+                self._a_prev = a
+            else:
+                beta = float(self.action_smooth)
+                a = (1.0 - beta) * self._a_prev + beta * a  
+        return a            
 
+
+    def step(self, action):
+        a = self.init_action(action)
         eef_prev, elbow_z_prev = self._eef(), self._elbow_z()
 
-        obs_vec, _r_base, term_base, trunc, info = self.base.step(a)
+        obs_vec, _r_base, term_base, trunc, info = self.base.step(a[:self._action_dim_base])
         eef, elbow_z = self._eef(), self._elbow_z()
 
         # успех с удержанием+гистерезисом — по ||cube-eef||
