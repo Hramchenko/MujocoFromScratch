@@ -353,61 +353,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return True  # без клешни — не гейтим
 
     def _reliable_grasp(self, ws_now: float):
-        """
-        Возвращает (ok:bool, score:float, details:dict).
-        База: активный вариант (мгновенные ve/vo + статический режим + двусторонность).
-        Дополнительно: усилие схвата g_eff (учитывает world_support и прижим вниз).
-        """
-        # EMA — только для логов/награды, не для жёсткого гейтинга
-        self._ema_world_support = (1 - self._ema_beta) * self._ema_world_support + self._ema_beta * float(ws_now)
 
-        # мгновенные скорости
-        ve, vo, _ = self._instant_velocities()
-        ve_n = float(np.linalg.norm(ve))
-        vo_n = float(np.linalg.norm(vo))
-        cos = float(np.dot(ve, vo) / max(ve_n * vo_n, 1e-6))
-
-        if ve_n >= self.follow_vmin:
-            rel_err = float(np.linalg.norm(vo - ve) / (ve_n + 1e-6))
-            base = float(np.clip(1.0 - rel_err, 0.0, 1.0))
-            dir_gate = float(np.clip((cos - self.follow_cos_min) / (1.0 - self.follow_cos_min + 1e-6), 0.0, 1.0))
-            s_follow = base * dir_gate
-        else:
-            # статический хват: оба почти неподвижны и есть двустороннее касание
-            s_follow = 1.0 if (vo_n < self.follow_vmin * 0.6 and self._recent_two_finger_touches()) else 0.0
-
-        # EMA только для отчётности
-        self._ema_follow = (1 - self._ema_beta) * self._ema_follow + self._ema_beta * s_follow
-
-        # двусторонность и компоненты "эффективного усилия"
-        bilat, fL, fR = self._bilateral_contact_balance()
-        # предыдущая и текущая высота для анти-пуш гейта
-        if len(self._kin_hist) < 2:
-            z0 = z1 = float(self._cube()[2])
-        else:
-            z0 = float(self._kin_hist[-2][2][2])
-            z1 = float(self._kin_hist[-1][2][2])
-
-        g_eff, phi_g, det_g = self._effective_grip_strength(ws_now=ws_now, z_prev=z0, z_next=z1,
-                                                             fL=fL, fR=fR, bilat=bilat)
-
-        # мягко усиливаем follow-score через силу захвата (без жёсткого порога)
-        s = s_follow * (0.3 + 0.7 * g_eff)
-
-        support_now = float(ws_now)  # моментальное значение для гейтинга
-        ok = ((self._ema_follow >= self.grasp_score_min) or (s >= self.grasp_score_min)) \
-            and (support_now <= self.support_max_frac) \
-            and self._recent_two_finger_touches()
-
-        details = {
-            "follow": float(self._ema_follow),
-            "world_support": support_now,
-            "cos": cos, "ve": ve_n, "vo": vo_n,
-            "bilateral": bilat,
-            "grip_eff": g_eff, "grip_phi": phi_g
-        }
-        details.update(det_g)
-        return ok, float(self._ema_follow), details
+        return False, 0, {}
 
 
 
@@ -451,49 +398,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         tau_g = abs(float(qfrc[self._dof_grip])) if self._dof_grip is not None else 0.0
         return tau_y, tau_p, tau_e, tau_g
 
-    def _effective_grip_strength(self, ws_now: float, z_prev: float, z_next: float,
-                                 fL: float, fR: float, bilat: float):
-        """
-        Возвращает (g_eff∈[0..1], φ_grip∈[0..1], детали).
-        g_eff ↑ при росте крутящего момента схвата и минимальной парной силы pinch,
-        и ↓ если держит мир (world_support) и/или есть прижим вниз "плечом".
-        """
-        ty, tp, te, tg = self._joint_torques()
 
-        # нормированные моменты
-        tau_arm = np.sqrt(ty*ty + tp*tp + te*te)
-        tau_arm_n  = np.clip(tau_arm / (np.sqrt(3.0) * self._tau_arm_norm), 0.0, 1.5)
-        tau_grip_n = np.clip(tg       / self._tau_grip_norm,               0.0, 1.5)
-
-        # прокси "силы сжатия" из контактов: ограничиваем по min(fL,fR)
-        pinch_n = np.clip(min(fL, fR) / self._pinch_norm_newton, 0.0, 1.5)
-
-        # мир держит? — подавляем
-        sfree = np.clip(1.0 - float(ws_now), 0.0, 1.0) ** self.ws_grip_alpha
-
-        # прижим вниз (z падает) + высокие моменты руки → ещё подавление
-        z_drop   = max(0.0, float(z_prev - z_next))
-        push_gate = np.clip(z_drop / self.push_z_gate, 0.0, 1.0)
-        anti_push = 1.0 - np.clip(0.6 * tau_arm_n * push_gate, 0.0, 0.9)
-
-        # комбинируем (геометрическое среднее: нужен и момент схвата, и контактный пинч)
-        base = np.sqrt(max(tau_grip_n * max(pinch_n, 0.15), 0.0))
-        if self.grip_boost_bilat:
-            base *= (0.4 + 0.6 * float(np.clip(bilat, 0.0, 1.0)))
-
-        g_eff = float(np.clip(base * sfree * anti_push, 0.0, 1.0))
-        # потенциальная функция из g_eff: плавная монотонная, в [0..1]
-        phi_grip = float(np.log1p(4.0 * g_eff) / np.log1p(4.0))
-
-        details = {
-            "tau_grip": float(tg),
-            "tau_arm":  float(tau_arm),
-            "pinch_minN": float(min(fL, fR)),
-            "sfree": sfree,
-            "anti_push": anti_push,
-            "eff": g_eff,
-        }
-        return g_eff, phi_grip, details
 
 
     def _snapshot_state(self) -> dict:
@@ -699,9 +604,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return 0.0 if flags.get(self.stage, False) else -1.0
     
 
-
-
-
     def world_support(self_, *, include_friction: bool = True,
                     k_abs: float = 0.5,         # чувствительность по абсолютной силе мира ~ mg*k_abs
                     w_force_abs: float = 0.5,   # веса смешивания индексов (сумма не обяз. =1)
@@ -709,96 +611,46 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                     w_count: float = 0.1,
                     eps: float = 1e-8,
                     ):
-        """
-        Оценивает, насколько сильно кубик опирается на МИР (0..1).
-        Учитывает вертикальную опору (стол) и боковые подпоры (стены).
-
-        include_friction: если True, учитывает и тангенциальные силы контактов (полезно при боковых подпорах).
-        k_abs: масштаб чувствительности для абсолютного индекса по массе (mg). Меньше -> насыщение быстрее.
-        *-weights: веса для смешивания компонент (см. ниже).
-
-        Возвращает:
-        score in [0,1], а при return_details=True ещё и словарь с компонентами.
-        """
-
-        self = self_.base
-
-        # --- 1) подготовка наборов геомов ---
-        # геомы робота (рука + eef + пальцы), чтобы отличать их от "мира"
-        robot_gids = set(self.arm_non_eef_gids) | set(self.eef_gids)
-        cube_gid   = int(self.cube_gid)
-
-        # единичный вектор «вверх» по гравитации (для отладочной метрики, если понадобится)
-        g = np.array(self.model.opt.gravity, dtype=float)
-
-        # масса куба и «эталонная» сила
-        cube_bid = int(self.cube_body)
-        m = float(self.model.body_mass[cube_bid])
-        mg = m * np.linalg.norm(g)
-
-        # --- 2) суммируем контактные силы по миру и по роботу ---
-        # Используем mj_contactForce -> сила в КОНТАКТНОЙ РАМКЕ (берём норму первых 3 компонент, force-only).
-        Fw = 0.0  # суммарная сила контактов "мир↔куб"
-        Fr = 0.0  # суммарная сила контактов "робот↔куб"
-        Nw = 0    # счётчик мировых контактов
-        Nr = 0    # счётчик робот-контактов
+        return 0
 
 
+    # --- Goal API: цель — обнулить (cube-eef) ---
+    def compute_reward(self, achieved, desired, info):
 
-        # буфер под mj_contactForce
-        cf = np.zeros(6, dtype=float)
-
-        for i in range(self.data.ncon):
-            con = self.data.contact[i]
-            g1, g2 = int(con.geom1), int(con.geom2)
-
-            # оставляем только контакты с КУБОМ
-            if not (g1 == cube_gid or g2 == cube_gid):
-                continue
-
-            # оппонент куба
-            other = g2 if g1 == cube_gid else g1
-
-            # сила в контактной РАМКЕ (f_n, f_t1, f_t2, ...); берём либо только нормаль, либо норму силы
-            mujoco.mj_contactForce(self.model, self.data, i, cf)
-            if include_friction:
-                fmag = float(np.linalg.norm(cf[:3]))
-            else:
-                fmag = float(max(cf[0], 0.0))  # нормальная составляющая (вперёд по нормали)
-
-            # классификация: робот vs мир
-            if other in robot_gids:
-                Fr += fmag
-                Nr += 1
-            else:
-                Fw += fmag
-                Nw += 1
-
-        # --- 3) индексы 0..1 ---
-        # Абсолютный: растёт с суммой мировых сил и быстро насыщается около ~ k_abs * mg
-        # (даже если робот почти не давит — этот индекс покажет "на столе ≈ 1")
-        s_abs = 1.0 - np.exp(- Fw / (max(k_abs * mg, eps)))
-
-        # Конкурентный: доля мира против робота (если робот начинает «брать на себя», индекс падает)
-        s_comp = Fw / (Fw + Fr + eps)
-
-        # Контактный: мягкая доля по счёту контактов, помогает быть чувствительным к "лёгкому" pinch
-        s_cnt = Nw / (Nw + Nr + eps)
-
-        # Итог: выпуклая смесь (веса можно подстроить; по умолчанию ориентируемся на силы)
-        score = float(np.clip(w_force_abs * s_abs + w_force_comp * s_comp + w_count * s_cnt, 0.0, 1.0))
+        F = make_dict_of_arrays(info, ["eef_prev", "elbow_z_prev", "eef", "elbow_z", "other_penalty", "target_phase"])
 
 
-        return score
+        d = np.linalg.norm(achieved - desired, axis=-1)
 
+        target_phase_vec = F["target_phase"][:, 0]
 
+        sparse_vec = np.zeros_like(d, dtype=np.float32)
+        sparse_vec += np.where(target_phase_vec <= 0, np.where(d < self.d_far,   1.0, 0.0), 0.0)
+        sparse_vec += np.where(target_phase_vec >= 1, np.where(d < self.d_close, 2.0, 0.0), 0.0)
 
+        sparse = np.where(d < self.thresh_enter, 0.0, -1.0).astype(np.float32)
+        #print("zzz", desired.shape)
+        eef_prev, elbow_z_prev, eef, elbow_z = F["eef_prev"], F["elbow_z_prev"], F["eef"], F["elbow_z"]
 
-
-
+        try:
+            phi_prev = self.pbrs.phi(desired, eef_prev, elbow_z_prev)
+            phi_next = self.pbrs.phi(desired, eef, elbow_z)
+        except:
+            print("eef", eef)
+            print("elbow_z", elbow_z)
+            print("desired", desired)
+            raise Exception()
+            
+        shaped = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)
+        if shaped.shape[1] != 1:
+            raise Exception()
+        other = F["other_penalty"]
+        r = (sparse + shaped + other)[:, 0]
+        return r
+    
 
     # ---------- reward (батчевый для HER) ----------
-    def compute_reward(self, achieved, desired, info_list):
+    def compute_reward_bad(self, achieved, desired, info_list):
         """
         PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
         Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
@@ -819,6 +671,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
              optional_keys={"bilateral": np.array([0], dtype=np.float32), "cube_pos": np.array([np.inf, np.inf, np.inf], dtype=np.float32)}
         )
 
+        gamma = float(getattr(self.pbrs, "gamma", 1.0))
+
         # PBRS (как в TouchCubeHER_Shaped)
         phi_prev = self.pbrs.phi(desired, F["eef_prev"], F["elbow_z_prev"])
         phi_next = self.pbrs.phi(desired, F["eef"],     F["elbow_z"])
@@ -828,36 +682,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         shaped   = self.pbrs.calc(phi_prev=phi_prev, phi_next=phi_next)[:, 0]  # (B,)
         near_mask = (d_abs < self.d_close).astype(np.float32)
-        shaped = shaped * (1.0 - 0.80 * near_mask)  # ~80% глушим, чтобы не тянуло «в лоб»  
+        alpha = 0.8
+        shaped = shaped * (1.0 - alpha*near_mask)  # ~80% глушим, чтобы не тянуло «в лоб»  
 
-        grasp_relabel_ok = (np.linalg.norm(desired - F["cube_pos"], axis=1) < 0.03)
-
-
-        grasp = F["grasp"][:, 0].astype(bool) & grasp_relabel_ok
-        grasp_prev = (F["grasp_prev"][:, 0] > 0.5)  & grasp_relabel_ok
-
-
-        # Лифт как фазовый PBRS: r = w_lift * (γ Φ_z' − Φ_z),
-        # где Φ_z — количество достигнутых «высотных ступеней» (0..4).
-        gamma = float(getattr(self.pbrs, "gamma", 1.0))
-        z_prev    = F["cube_z_prev"][:, 0]
-        z_next    = F["cube_z"][:, 0]
-        z_target  = F["z_target"][:, 0]
-        phi_z_prev = grasp_prev.astype(np.float32)*self._z_phase_potential_vec(z_prev, z_target)     # (B,)
-        phi_z_next = grasp.astype(np.float32)*self._z_phase_potential_vec(z_next, z_target)     # (B,)
-        lift_term  = self.w_lift * (gamma * phi_z_next - phi_z_prev)   # (B,)
-
-        # PBRS по усилию схвата
-        grip_phi_prev = F["grip_phi_prev"][:, 0]
-        grip_phi_next = F["grip_phi"][:, 0]
-        grip_pbrs = self.w_grip_pbrs * (gamma * grip_phi_next - grip_phi_prev)
 
         other = F["other_penalty"][:, 0]
 
 
         # sparse по целевой фазе
-
-        z_ok  = (F["cube_z"][:, 0] >= F["z_target"][:, 0])
 
 
         # определим флаги фаз по текущим батчьным значениям (используем «средний» порог — d_close)
@@ -866,32 +698,21 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # векторные условия
         reach_far   = (d_abs < self.d_far)
         reach_close = (d_abs < self.d_close)
-        lift_ok     = z_ok & (grasp | (not self.pinch_required))
-        #print("Ошибка. lift_ok не нужен. lift_term нужно умножить на pinch. Как проконтролировать усилие pinch?")
 
 
-        ws      = F["world_support"][:, 0]
-        ws_prev = F["world_support_prev"][:, 0]
 
-        support_free = np.clip(1.0 - ws, 0.0, 1.0)                # 0: держит мир, 1: держит хват
-        support_gain = np.clip(ws_prev - ws, 0.0, 1.0)            # разгрузка от мира за шаг
 
-        # валидные события стадии с учётом опоры о мир:
-        lift_valid  = lift_ok & ((ws <= self.ws_lift_thresh) | (support_gain >= self.ws_drop_eps))
 
         target_phase_vec = np.zeros_like(d_abs, dtype=np.uint32)
         target_phase_vec[reach_far] = 1
         target_phase_vec[reach_close] = 3
-        target_phase_vec[grasp] = 4
 
 
 
         sparse_vec = np.zeros_like(d_abs, dtype=np.float32)
-        sparse_vec += np.where(target_phase_vec <= 0, np.where(reach_far,   1.0, 0.0), 0.0)
-        sparse_vec += np.where(target_phase_vec == 1, np.where(reach_close, 1.0, 0.0), 0.0)
-        sparse_vec += np.where(target_phase_vec == 2, np.where(reach_close, 1.0, 0.0), 0.0)
-        sparse_vec += np.where(target_phase_vec >= 3, np.where(grasp,      10.0, 0.0), 0.0)
-        sparse_vec += np.where(target_phase_vec >= 4, np.where(lift_valid, 20.0, 0.0), 0.0)
+        sparse_vec += np.where(reach_far,   1.0, 0.0)
+        sparse_vec += np.where(reach_close, 3.0, 0.0)
+
 
 
         eef_target = F["eef_target"]
@@ -901,30 +722,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         
 
 
-        reach_eef_target = (d_tgt < 0.05)
+        reach_eef_target = (d_tgt < 0.01)
         sparse_vec += np.where(reach_eef_target,   3.0, 0.0)
 
-
-        # Плотный бонус за "надёжный захват" с учётом двустороннего контакта (0.2..1.0 множитель)
-        grasp_score = F["grasp_score"][:, 0].astype(np.float32)*grasp_relabel_ok.astype(np.float32)
-        bilat = np.clip(F["bilateral"][:, 0].astype(np.float32), 0.0, 1.0)
-        bilat_gate = 0.2 + 0.8 * bilat
-        grasp_step  = self.w_grasp_dense * ((target_phase_vec >= 3).astype(np.float32)) \
-                      * grasp_score * bilat_gate
-
-
-
-        if self.use_sparse_step_bonuses:
-            sfree = (support_free ** self.ws_alpha).astype(np.float32)
-            sfree_eff = np.where(target_phase_vec == 3, 0.40 + 0.60 * sfree, sfree)
-
-            # лифтовый шаг (как был), выгрузка, и наш grasp_step
-            lift_step  = self.b_lift_step * ((target_phase_vec >= 4) & lift_valid).astype(np.float32) * sfree_eff
-            unload_step = 0.08 * (target_phase_vec >= 3).astype(np.float32) * support_gain
-
-            sparse_vec = sparse_vec + lift_step + unload_step + grasp_step
-        else:
-            sparse_vec = sparse_vec + grasp_step
 
 
 
@@ -944,24 +744,11 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
-        # --- Анти-«прижим вниз без pinch» (только для s>=3) ---
-        late_mask_num = (target_phase_vec >= 3).astype(np.float32)
 
-        # Сколько «просела» высота за шаг (только вниз)
-        z_drop = np.clip(z_prev - z_next, 0.0, 0.05)
 
-        # Штраф: чем сильнее просадка и чем дальше от захвата, тем больше минус
-        downpush_pen = - self.pushdown_pen * z_drop * (1.0 - grasp.astype(np.float32)) * late_mask_num
 
-        # Мягкий анти-«опора мира при открытой клешне»: бьём только когда явно опираемся (ws высок)
-        press_world_pen = - self.press_open_pen * np.clip(ws - 0.75, 0.0, 1.0) \
-                        * (1.0 - grasp.astype(np.float32)) * late_mask_num
-        
-        # Мягкий анти-«один палец по столу»: если опора мира высокая и двусторонность низкая — штраф
-        onefinger_pen = - self.onefinger_pen * (1.0 - bilat) * ws * (1.0 - grasp.astype(np.float32)) * late_mask_num
 
-        last_phases_penalties = (downpush_pen + press_world_pen + onefinger_pen).clip(-10, 10)
-        last_phases_penalties = last_phases_penalties + (1 - late_mask_num)*np.full_like(last_phases_penalties, -10)
+
 
 
 
@@ -969,10 +756,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if self.use_phase_pbrs:
             d_abs_prev = np.linalg.norm(F["eef_prev"] - desired, axis=-1)
             
-            z_ok_prev  = (F["cube_z_prev"][:, 0] >= F["z_target"][:, 0])
 
-            phi_phase_prev = self._phase_potential_vec(d_abs_prev, grasp_prev, z_ok_prev)
-            phi_phase_next = self._phase_potential_vec(d_abs,  grasp, z_ok)
+            phi_phase_prev = self._phase_potential_vec(d_abs_prev, np.zeros_like(d_abs_prev), np.zeros_like(d_abs_prev))
+            phi_phase_next = self._phase_potential_vec(d_abs,  np.zeros_like(d_abs_prev), np.zeros_like(d_abs_prev))
             phase_pbrs = self.w_phase * (gamma * phi_phase_next - phi_phase_prev)
         else:
             phase_pbrs = 0.0    
@@ -981,11 +767,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         other_phi_prev = F["other_phi_prev"][:, 0]
         other_pbrs = gamma*other_phi - other_phi_prev   
 
-        early_world_pen = -0.25 * np.clip(ws - 0.45, 0.0, 1.0) * (1.0 - grasp.astype(np.float32))
-        onefinger_early = -0.20 * (1.0 - bilat) * (d_abs < self.d_close).astype(np.float32)
+
      
 
-        total = sparse_vec + shaped + lift_term + phase_pbrs + other + other_pbrs + last_phases_penalties + grip_pbrs + early_world_pen + onefinger_early + tgt_pbrs
+        total = sparse_vec + shaped + phase_pbrs + other + other_pbrs +  tgt_pbrs
 
         min_reward = total.min()
         if min_reward < -1000:
@@ -1048,9 +833,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             z0 = float(self._kin_hist[-2][2][2])
             z1 = float(self._kin_hist[-1][2][2])
 
-        g_eff, grip_phi, grip_det = self._effective_grip_strength(
-            ws_now=ws, z_prev=z0, z_next=z1, fL=fL, fR=fR, bilat=bilat
-        )        
+        g_eff, grip_phi, grip_det = 0, 0, 0
 
         # удержание надёжного захвата
         self._grasp_hold_streak = self._grasp_hold_streak + 1 if grasp_ok else max(0, self._grasp_hold_streak - 1)
@@ -1307,7 +1090,7 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_37/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_38/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_30_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path checkpoints/experiment_30/0120000"""
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
