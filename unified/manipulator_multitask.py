@@ -571,9 +571,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         s3 = grasp
         #s4 = z_ok & (pinch | (not self.pinch_required))
         # суммируем: 0..4 (каждый следующий этап даёт ещё +1)
-        return (s0.astype(np.float32) +
-                s1.astype(np.float32) +
-                s3.astype(np.float32)) #+
+        return 100*(s0.astype(np.float32) +
+                300*s1.astype(np.float32) +
+                500*s3.astype(np.float32)) #+
                 #s4.astype(np.float32))
 
 
@@ -586,8 +586,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # prog=0 -> на старте, prog=1 -> цель (0.25,0.5,0.75,1.0 — пороги ступеней)
         h = max(self.lift_h, 1e-8)
         prog = (z - (z_target - h)) / h            # shape: (B,)
-        tiers = np.array([0.01, 0.03, 0.05, 0.125, 0.25, 0.50, 0.75, 1.00], dtype=np.float32)  # (4,)
-        return (prog[:, None] >= tiers[None, :]).sum(axis=1).astype(np.float32)  # (B,)    
+        tiers = np.array([0.25, 0.50, 0.75, 1.00], dtype=np.float32)  # (4,)
+        return 300*(prog[:, None] >= tiers[None, :]).sum(axis=1).astype(np.float32)  # (B,)    
 
     # ---------- фазовая логика успеха ----------
     def _phase_flags(self, dist: float, grasp: bool, cube_z: float) -> dict:
@@ -625,10 +625,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         target_phase_vec = F["target_phase"][:, 0]
 
         sparse_vec = np.zeros_like(d, dtype=np.float32)
-        sparse_vec += np.where(target_phase_vec <= 0, np.where(d < self.d_far,   1.0, 0.0), 0.0)
-        sparse_vec += np.where(target_phase_vec >= 1, np.where(d < self.d_close, 2.0, 0.0), 0.0)
+        sparse_vec = np.where(target_phase_vec == 0, np.where(d < self.d_far,   500, 0.0), 0.0)
+        sparse_vec = np.where(target_phase_vec == 1, np.where(d < self.d_close, 1000, 0.0), 0.0)
 
-        sparse = np.where(d < self.thresh_enter, 0.0, -1.0).astype(np.float32)
+        #sparse = np.where(d < self.thresh_enter, 0.0, -1.0).astype(np.float32)
         #print("zzz", desired.shape)
         eef_prev, elbow_z_prev, eef, elbow_z = F["eef_prev"], F["elbow_z_prev"], F["eef"], F["elbow_z"]
 
@@ -645,7 +645,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if shaped.shape[1] != 1:
             raise Exception()
         other = F["other_penalty"]
-        r = (sparse + shaped + other)[:, 0]
+        r = (sparse_vec + shaped + other)[:, 0]
         return r
     
 
