@@ -111,9 +111,7 @@ class TouchCubeHER_Shaped(gym.Env):
         limit_width: float = 0.15,
         # базовый "time cost" в шаг:
         time_penalty_scale: float = 1.0,
-
-
-        obs_extra: str = "ema_phys,ema_pinch", #"ema_phys,ema_pinch,stage1h",
+        obs_extra: str = "ema_phys,ema_pinch", 
         ema_beta: float = 0.25,
         obs_stage1h_n: int = 5        
 
@@ -123,14 +121,6 @@ class TouchCubeHER_Shaped(gym.Env):
         self.thresh_enter = float(her_success_thresh)
         self.thresh_exit = float(success_exit)
         self.success_hold = int(success_hold)
-        # self.gamma = float(gamma)
-
-        # self.w_dist = float(w_dist)
-        # self.w_top = float(w_top)
-        # self.top_margin = float(top_margin)
-        # self.w_elbow = float(w_elbow)
-        # self.elbow_margin = float(elbow_margin)
-        # self.dist_cap = float(dist_cap)
         self.pbrs = PBRS(gamma=gamma, dist_cap=dist_cap, elbow_margin=elbow_margin, top_margin=top_margin, w_elbow=w_elbow, w_top=w_top, w_dist=w_dist)
 
         self.act_l2 = float(act_l2)

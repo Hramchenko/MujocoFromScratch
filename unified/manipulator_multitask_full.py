@@ -1185,9 +1185,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Потенциал: чем «удобнее» поза и дальше от лимитов — тем выше Φ (меньше штраф)
         # ВАЖНО: знак «минус» — как у ваших Φ в PBRS.
         q = self.base.data.qpos[:3].copy()
-        posture = self.base._posture_penalty(q)
-        limit_sum = float(np.sum(self.base._hinge_penalty(
-            q, self.base.jnt_ranges, width=self.limit_width)))        
+        posture = self.base.posture_penalty_obj.step() #self.base._posture_penalty(q)
+        limit_sum = self.base.limits_penalty_obj.step() #float(np.sum(self.base._hinge_penalty(
+            #q, self.base.jnt_ranges, width=self.limit_width)))        
         return - (self.lambda_posture * float(posture) + self.lambda_limit * float(limit_sum))
 
 

@@ -33,8 +33,91 @@ from model import MJCF
 class ShapingCfg:
     alpha: float = 5.0  # вес разностной награды (метры -> награда)
 
+class Penalty:
+
+    def __init__(self, env):
+        self.env = env
+
+    @property
+    def data(self):
+        return self.env.data
+    
+    @property
+    def model(self):
+        return self.env.model
+
+def get_joint_ids(env):
+    result = [mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in env.joint_names]
+    return result
 
 
+class JointLimitsPenalty(Penalty):
+
+    def __init__(self, env,width=0.15):
+        super().__init__(env)
+        self.width = width
+        self.jnt_ids      = get_joint_ids(env)
+        self.jnt_ranges   = np.vstack([env.model.jnt_range[jid] for jid in self.jnt_ids])
+        assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"        
+
+    def reset(self):
+        pass
+
+    def step(self):        
+        target_arm_position = self.data.ctrl[self.jnt_ids]
+        return float(
+            np.sum(self._hinge_penalty(target_arm_position, self.jnt_ranges, width=self.width))
+        )
+    
+    def _hinge_penalty(self, q: np.ndarray, bounds: np.ndarray, width):
+        """
+        Мягкий штраф за приближение к пределам диапазона. Устойчив к разной
+        длине q и bounds: считает по общему минимуму размерностей.
+        """
+        q = np.asarray(q)
+        lo_full, hi_full = bounds[:, 0], bounds[:, 1]
+        n = min(q.shape[0], lo_full.shape[0])
+        q  = q[:n]
+        lo = lo_full[:n]
+        hi = hi_full[:n]
+        pen = np.zeros(n, dtype=float)
+        d_lo = lo + width - q
+        pen += np.where(d_lo > 0, d_lo**2, 0.0)
+        d_hi = q - (hi - width)
+        pen += np.where(d_hi > 0, d_hi**2, 0.0)
+        return pen    
+
+
+class PosturePenalty(Penalty):
+
+    def __init__(self, env):
+        super().__init__(env)
+        jnt_pitch_id = mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_JOINT, "j_pitch")
+        jnt_elbow_id = mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_JOINT, "j_elbow")
+        # постурные приоры для базового pitch и локтя
+        self.comfy = {
+            "j_pitch": {"j_id": jnt_pitch_id, "min": np.deg2rad(-60),  "max": np.deg2rad(110), "coef": 0.5},
+            "j_elbow": {"j_id": jnt_elbow_id, "min": np.deg2rad(-150), "max": np.deg2rad(150), "coef": 0.2},
+        }
+
+    def reset(self):
+        pass
+
+    def step(self):
+        q = self.data.qpos
+        return self._posture_penalty(q)
+
+    def _posture_penalty(self, q):
+        def hinge(x, lo, hi):
+            under = np.clip(lo - x, 0, None)
+            over  = np.clip(x - hi, 0, None)
+            return under**2 + over**2
+        pen = 0.0
+        for k in self.comfy:
+            info = self.comfy[k]
+            pen += info["coef"] * hinge(info["j_id"],
+              info["min"], info["max"])
+        return pen
 
 # ваша исходная среда (PPO не ломаем)
 # ===================== ENV =====================
@@ -135,6 +218,9 @@ class TouchCube3DOF(gym.Env):
         self._step_count    = 0
         self._episode_idx   = 0
         self._prev_cube_pos = None
+
+        self.limits_penalty_obj = JointLimitsPenalty(self, width=0.15)
+        self.posture_penalty_obj = PosturePenalty(self)
 
     def seed(self, seed=None):
         self._rng = np.random.default_rng(seed)
@@ -257,11 +343,12 @@ class TouchCube3DOF(gym.Env):
         # мягкие штрафы
         effort      = 0.001 * float(np.square(action).sum())
         # штраф за приближение к пределам ТОЛЬКО для суставов руки (3 DoF)
-        target_arm  = target[:3]
-        limit_pen   = 0.001 * float(
-            np.sum(self._hinge_penalty(target_arm, self.jnt_ranges, width=0.15))
-        )
-        posture_pen = self._posture_penalty(self.data.qpos[:3])
+        #target_arm  = target[:3]
+        limit_pen = 0.001 * self.limits_penalty_obj.step()
+        # limit_pen   = 0.001 * float(
+        #     np.sum(self._hinge_penalty(target_arm, self.jnt_ranges, width=0.15))
+        # )
+        posture_pen = self.posture_penalty_obj.step() #self._posture_penalty(self.data.qpos[:3])
         time_pen    = self.time_penalty
 
         # энергетические штрафы (реальные обобщенные силы)
@@ -299,36 +386,6 @@ class TouchCube3DOF(gym.Env):
         }
         return obs, reward, terminated, truncated, info
 
-    # ---- utils ----
-    def _hinge_penalty(self, q: np.ndarray, bounds: np.ndarray, width=0.15):
-        """
-        Мягкий штраф за приближение к пределам диапазона. Устойчив к разной
-        длине q и bounds: считает по общему минимуму размерностей.
-        """
-        q = np.asarray(q)
-        lo_full, hi_full = bounds[:, 0], bounds[:, 1]
-        n = min(q.shape[0], lo_full.shape[0])
-        q  = q[:n]
-        lo = lo_full[:n]
-        hi = hi_full[:n]
-        pen = np.zeros(n, dtype=float)
-        d_lo = lo + width - q
-        pen += np.where(d_lo > 0, d_lo**2, 0.0)
-        d_hi = q - (hi - width)
-        pen += np.where(d_hi > 0, d_hi**2, 0.0)
-        return pen
-
-    def _posture_penalty(self, q):
-        def hinge(x, lo, hi):
-            under = np.clip(lo - x, 0, None)
-            over  = np.clip(x - hi, 0, None)
-            return under**2 + over**2
-        pen = 0.0
-        pen += self.comfy["j_pitch"]["coef"] * hinge(q[1],
-              self.comfy["j_pitch"]["min"], self.comfy["j_pitch"]["max"])
-        pen += self.comfy["j_elbow"]["coef"] * hinge(q[2],
-              self.comfy["j_elbow"]["min"], self.comfy["j_elbow"]["max"])
-        return pen
 
     def _floor_contact(self) -> bool:
         for i in range(self.data.ncon):
@@ -339,22 +396,7 @@ class TouchCube3DOF(gym.Env):
                 return True
         return False
 
-    # def _cube_push_penalty(self, prev_cube: np.ndarray, curr_cube: np.ndarray):
-    #     bad_touch = False
-    #     for i in range(self.data.ncon):
-    #         con = self.data.contact[i]
-    #         g1, g2 = con.geom1, con.geom2
-    #         if (g1 == self.cube_gid and g2 in self.arm_non_eef_gids) or \
-    #            (g2 == self.cube_gid and g1 in self.arm_non_eef_gids):
-    #             bad_touch = True
-    #             break
-    #     disp = float(np.linalg.norm(curr_cube - prev_cube))
-    #     step_time = self.dt * self.substeps
-    #     speed = disp / step_time if step_time > 0 else 0.0
-    #     push_pen = 0.0
-    #     if bad_touch:
-    #         push_pen = self.push_pen_contact + self.push_pen_disp * disp + self.push_pen_vel * speed
-    #     return bad_touch, push_pen, disp, speed
+
 
 
     def _cube_push_penalty(self, prev_cube, curr_cube):
