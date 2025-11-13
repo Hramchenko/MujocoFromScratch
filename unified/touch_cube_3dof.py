@@ -119,12 +119,96 @@ class PosturePenalty(Penalty):
               info["min"], info["max"])
         return pen
 
+
+class CubePushPenalty(Penalty):
+
+    def __init__(self, env,         
+                    w_push_pen_contact = 1.0,
+                    w_push_pen_disp    = 10.0,
+                    w_push_pen_vel     = 0.5):
+        super().__init__(env)
+        self.w_push_pen_contact = w_push_pen_contact
+        self.w_push_pen_disp    = w_push_pen_disp
+        self.w_push_pen_vel     = w_push_pen_vel
+        self.compat = False
+
+    def reset(self):
+        self._prev_cube_pos = None
+
+    def set_mj_state(self):
+        self._prev_cube_pos = self.env._cube_pos().copy()
+
+    def step(self):
+        curr_cube = self.env._cube_pos()
+        prev_cube = self._prev_cube_pos if self._prev_cube_pos is not None else curr_cube
+        bad_touch, push_pen, cube_disp, cube_speed = self._cube_push_penalty(prev_cube, curr_cube)
+        self._prev_cube_pos = curr_cube
+        return push_pen
+
+    def _cube_push_penalty(self, prev_cube, curr_cube):
+        env = self.env
+        bad_touch = False
+        bilat = self._pinch_both_fingers_on_cube()  # уже есть в классе
+
+        # считаем любое соприкосновение С МИРОМ РОБОТА плохим, если это ещё НЕ пинч
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = con.geom1, con.geom2
+            is_cube = (g1 == env.cube_gid) or (g2 == env.cube_gid)
+            is_robot = (g1 in env.arm_non_eef_gids or g1 in env.eef_gids or
+                        g2 in env.arm_non_eef_gids or g2 in env.eef_gids)
+            if is_cube and is_robot and not bilat:
+                bad_touch = True
+                break
+
+        disp = float(np.linalg.norm(curr_cube - prev_cube))
+        step_time = env.dt * env.substeps
+        speed = disp / step_time if step_time > 0 else 0.0
+
+        if self.compat:
+            push_pen = self.compose_push_penalty_compat(bad_touch, disp, speed)
+        else:
+            push_pen = self.compose_push_penalty(bad_touch, disp, speed)
+
+        return bad_touch, push_pen, disp, speed
+
+    def compose_push_penalty(self, bad_touch, disp, speed):
+        push_pen = self.w_push_pen_contact*float(bad_touch) + self.w_push_pen_disp * disp + self.w_push_pen_vel * speed
+        return push_pen
+
+    def compose_push_penalty_compat(self, bad_touch, disp, speed):
+        push_pen = 0.0
+        if bad_touch:
+            # усиливаем штраф: контакт без пинча = «плохой толчок»
+            push_pen = self.w_push_pen_contact + self.w_push_pen_disp * disp + self.w_push_pen_vel * speed
+        return push_pen
+
+    def _pinch_both_fingers_on_cube(self) -> bool:
+        """True, если обе створки одновременно касаются куба."""
+        env = self.env
+        if not env.has_gripper:
+            return False
+        left = right = False
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = con.geom1, con.geom2
+            if env.cube_gid in (g1, g2):
+                if (g1 in env.fing_l_gids) or (g2 in env.fing_l_gids):
+                    left = True
+                if (g1 in env.fing_r_gids) or (g2 in env.fing_r_gids):
+                    right = True
+            if left and right:
+                return True
+        return False        
+
+
 # ваша исходная среда (PPO не ломаем)
 # ===================== ENV =====================
 class TouchCube3DOF(gym.Env):
     metadata = {"render_modes": ["human"], "render_fps": 60}
 
-    def __init__(self, episode_len_sec: float = 6.0, shaping: ShapingCfg = ShapingCfg(), curriculum: bool = True):
+    def __init__(self, episode_len_sec: float = 6.0, shaping: ShapingCfg = ShapingCfg(), curriculum: bool = True, 
+                 cube_push_penalty_params=dict(w_push_pen_contact = 1.0, w_push_pen_disp = 10.0, w_push_pen_vel = 0.5)):
         super().__init__()
         self.shaping = shaping
         self.curriculum = curriculum
@@ -210,9 +294,6 @@ class TouchCube3DOF(gym.Env):
         self.success_thresh   = 0.035
         self.time_penalty     = 0.002
         self.floor_penalty    = 2.0
-        self.push_pen_contact = 1.0
-        self.push_pen_disp    = 10.0
-        self.push_pen_vel     = 0.5
 
         self._rng           = np.random.default_rng()
         self._step_count    = 0
@@ -221,6 +302,7 @@ class TouchCube3DOF(gym.Env):
 
         self.limits_penalty_obj = JointLimitsPenalty(self, width=0.15)
         self.posture_penalty_obj = PosturePenalty(self)
+        self.cube_push_penalty_obj = CubePushPenalty(self, **cube_push_penalty_params)
 
     def seed(self, seed=None):
         self._rng = np.random.default_rng(seed)
@@ -262,6 +344,9 @@ class TouchCube3DOF(gym.Env):
 
         obs  = self._get_obs()
         info = {"distance": self._distance()}
+
+        self.cube_push_penalty_obj.reset()
+
         return obs, info
 
     def reset(self, *, seed=None, options=None):
@@ -304,6 +389,7 @@ class TouchCube3DOF(gym.Env):
         mujoco.mj_forward(self.model, self.data)
         # обновим служебные поля
         self._prev_cube_pos = self._cube_pos().copy()
+        self.cube_push_penalty_obj.set_mj_state()
 
 
 
@@ -361,7 +447,7 @@ class TouchCube3DOF(gym.Env):
         floor_pen   = self.floor_penalty if touch_floor else 0.0
 
         # плохие контакты с кубом + «проталкивание»
-        bad_touch, push_pen, cube_disp, cube_speed = self._cube_push_penalty(prev_cube, curr_cube)
+        push_pen = self.cube_push_penalty_obj.step()
 
         reward = (reward_sparse + dense
                   - effort - limit_pen - posture_pen - time_pen - energy_pen - floor_pen
@@ -379,9 +465,6 @@ class TouchCube3DOF(gym.Env):
             "posture": posture_pen,
             "energy": energy_pen,
             "touch_floor": touch_floor,
-            "bad_touch": bad_touch,
-            "cube_disp": cube_disp,
-            "cube_speed": cube_speed,
             "push_pen": push_pen
         }
         return obs, reward, terminated, truncated, info
@@ -396,52 +479,6 @@ class TouchCube3DOF(gym.Env):
                 return True
         return False
 
-
-
-
-    def _cube_push_penalty(self, prev_cube, curr_cube):
-        bad_touch = False
-        bilat = self._pinch_both_fingers_on_cube()  # уже есть в классе
-
-        # считаем любое соприкосновение С МИРОМ РОБОТА плохим, если это ещё НЕ пинч
-        for i in range(self.data.ncon):
-            con = self.data.contact[i]
-            g1, g2 = con.geom1, con.geom2
-            is_cube = (g1 == self.cube_gid) or (g2 == self.cube_gid)
-            is_robot = (g1 in self.arm_non_eef_gids or g1 in self.eef_gids or
-                        g2 in self.arm_non_eef_gids or g2 in self.eef_gids)
-            if is_cube and is_robot and not bilat:
-                bad_touch = True
-                break
-
-        disp = float(np.linalg.norm(curr_cube - prev_cube))
-        step_time = self.dt * self.substeps
-        speed = disp / step_time if step_time > 0 else 0.0
-
-        push_pen = 0.0
-        if bad_touch:
-            # усиливаем штраф: контакт без пинча = «плохой толчок»
-            push_pen = self.push_pen_contact + self.push_pen_disp * disp + self.push_pen_vel * speed
-
-        return bad_touch, push_pen, disp, speed
-
-
-    def _pinch_both_fingers_on_cube(self) -> bool:
-        """True, если обе створки одновременно касаются куба."""
-        if not self.has_gripper:
-            return False
-        left = right = False
-        for i in range(self.data.ncon):
-            con = self.data.contact[i]
-            g1, g2 = con.geom1, con.geom2
-            if self.cube_gid in (g1, g2):
-                if (g1 in self.fing_l_gids) or (g2 in self.fing_l_gids):
-                    left = True
-                if (g1 in self.fing_r_gids) or (g2 in self.fing_r_gids):
-                    right = True
-            if left and right:
-                return True
-        return False
 
     def _eef_pos(self) -> np.ndarray:
         mujoco.mj_forward(self.model, self.data)
@@ -478,13 +515,3 @@ class TouchCube3DOF(gym.Env):
         obs = np.concatenate(obs_data).astype(np.float32)
         return obs
 
-    # # --- хелперы позиции (в глобальных координатах) ---
-    # def _eef_pos(self) -> np.ndarray:
-    #     mujoco.mj_forward(self.model, self.data)
-    #     return self.data.site_xpos[self.eef_site].copy()
-
-    def _cube_pos(self) -> np.ndarray:
-        return self.data.xpos[self.cube_body].copy()
-
-    def _distance(self) -> float:
-        return float(np.linalg.norm(self._eef_pos() - self._cube_pos()))

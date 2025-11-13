@@ -102,10 +102,7 @@ class TouchCubeHER_Shaped(gym.Env):
         lambda_posture: float = 1.0,
         lambda_energy: float = 1.0,
         lambda_floor: float = 1.0,
-        # разложенный "push"-штраф (контакт+смещение+скорость):
-        w_push_contact: float = 1.0,
-        w_push_disp: float = 10.0,
-        w_push_vel: float = 0.5,
+
         # мягкие ограничения по суставам:
         lambda_limit: float = 1e-3,
         limit_width: float = 0.15,
@@ -134,9 +131,7 @@ class TouchCubeHER_Shaped(gym.Env):
         self.lambda_posture = float(lambda_posture)
         self.lambda_energy  = float(lambda_energy)
         self.lambda_floor   = float(lambda_floor)
-        self.w_push_contact = float(w_push_contact)
-        self.w_push_disp    = float(w_push_disp)
-        self.w_push_vel     = float(w_push_vel)
+
         self.lambda_limit   = float(lambda_limit)
         self.limit_width    = float(limit_width)
         self.time_penalty_scale = float(time_penalty_scale)
@@ -350,9 +345,7 @@ class TouchCubeHER_Shaped(gym.Env):
         posture_pen = self.lambda_posture * float(info.get("posture", 0.0))
         energy_pen  = self.lambda_energy  * float(info.get("energy", 0.0))
         floor_pen   = self.lambda_floor   * (self.base.floor_penalty if info.get("touch_floor", False) else 0.0)
-        push_pen    = (self.w_push_contact * float(info.get("bad_touch", False))
-                       + self.w_push_disp  * float(info.get("cube_disp", 0.0))
-                       + self.w_push_vel   * float(info.get("cube_speed", 0.0)))
+        push_pen    = info["push_pen"]
         # мягкий штраф за близость к пределам суставов (ширина "полки" limit_width)
         limit_pen = 0.0
         if self.lambda_limit > 0.0:
@@ -436,7 +429,8 @@ class TouchCubeHER_Shaped(gym.Env):
         return self.stage
 
 def build_base(args) -> TouchCube3DOF:
-    base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum)
+    cube_push_penalty_params=dict(w_push_pen_contact=args.w_push_contact, w_push_pen_disp=args.w_push_disp, w_push_pen_vel=args.w_push_vel)
+    base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum, cube_push_penalty_params=cube_push_penalty_params)
     if args.base_substeps > 0:
         base.substeps = int(args.base_substeps)
     if args.inner_action_scale_mul != 1.0:

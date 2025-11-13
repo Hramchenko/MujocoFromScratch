@@ -259,8 +259,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
     def _distance_abs(self) -> float:
         return float(np.linalg.norm(self._cube() - self._eef()))
 
-    def _pinch(self) -> bool:
-        return bool(self.base._pinch_both_fingers_on_cube()) if self.base.has_gripper else False
 
     # ---------- curriculum API ----------
     def set_curriculum_stage(self, stage: int):
@@ -349,7 +347,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
     def _recent_two_finger_touches(self) -> bool:
         # если клешня есть — хотим мягкую проверку двустороннего касания
         if getattr(self.base, "has_gripper", False):
-            return bool(self.base._pinch_both_fingers_on_cube())
+            return bool(self.base.cube_push_penalty_obj._pinch_both_fingers_on_cube())
         return True  # без клешни — не гейтим
 
     def _reliable_grasp(self, ws_now: float):
@@ -1112,9 +1110,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._grip_phi_last = float(grip_phi)
 
         # goal-независимые штрафы (как у родителя)
-        push_pen = (self.w_push_contact * float(info_base.get("bad_touch", False))
-                    + self.w_push_disp  * float(info_base.get("cube_disp", 0.0))
-                    + self.w_push_vel   * float(info_base.get("cube_speed", 0.0)))
+        push_pen = info_base["push_pen"]
         floor_pen = self.lambda_floor * (self.base.floor_penalty if info_base.get("touch_floor", False) else 0.0)
         time_pen  = self.time_penalty_scale * float(self.base.time_penalty)
 
@@ -1232,9 +1228,7 @@ def build_pick_and_hold(args, train_mode: bool) -> gym.Env:
         lambda_posture=args.lambda_posture,
         lambda_energy=args.lambda_energy,
         lambda_floor=args.lambda_floor,
-        w_push_contact=args.w_push_contact,
-        w_push_disp=args.w_push_disp,
-        w_push_vel=args.w_push_vel,
+
         lambda_limit=args.lambda_limit,
         limit_width=args.limit_width,
         time_penalty_scale=args.time_penalty_scale,
