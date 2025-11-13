@@ -173,6 +173,7 @@ class CubePushPenalty(Penalty):
         return bad_touch, push_pen, disp, speed
 
     def compose_push_penalty(self, bad_touch, disp, speed):
+        # Почему этот вариант работает лучше? Как это сказывается на фазе 3?
         push_pen = self.w_push_pen_contact*float(bad_touch) + self.w_push_pen_disp * disp + self.w_push_pen_vel * speed
         return push_pen
 
