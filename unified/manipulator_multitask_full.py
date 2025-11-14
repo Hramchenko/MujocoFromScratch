@@ -196,8 +196,103 @@ class GraspDetection(EnvParameter):
     def step(self):
         pass
 
+class ReplayBuffer:
 
+    def __init__(self, env):
+        self.env = env
+        # ---- Suffix Replay (Backplay) конфиг ----
+        self.suffix_horizons_sec = [1.0, 2.0]  # брать снимки за 1–2 c до финала
+        self.suffix_bank_capacity = 200   # сколько эпизодов с успехом хранить        
     
+        # предрасчёт горизонтов ...
+        self._h_steps = [
+            max(1, int(sec / (env.base.dt * env.base.substeps)))
+            for sec in self.suffix_horizons_sec
+        ]
+
+        # буфер кадров эпизода
+        from collections import deque
+        self._ep_state_ring = deque(maxlen=max(self._h_steps) + 5)
+
+        # --- ГРУППОВЫЙ банк: root_id -> deque[снапшоты]
+        self.suffix_groups_capacity = 120                 # макс. число уникальных "корневых" траекторий
+        self.suffix_per_group_capacity = max(6, len(self._h_steps) * 3)  # сколько кадров храним на группу
+        self._suffix_groups: dict[int, deque] = {}        # {root_id: deque([state_dict, ...])}
+        self._suffix_group_order = deque()                # FIFO порядок для выселения групп при переполнении
+
+        # учёт корней эпизодов
+        self._root_counter = 0
+        self._ep_root_id: int | None = None
+
+    def _suffix_sample(self):
+        """Равновероятно по root-группам, затем случайный кадр внутри группы.
+        Возвращает (root_id, deepcopy(state)) или (None, None) если пусто."""
+        import random
+        if not self._suffix_groups:
+            return None, None
+        roots = list(self._suffix_groups.keys())
+        rid = random.choice(roots)
+        group = self._suffix_groups.get(rid, None)
+        if not group:
+            return None, None
+        st0 = random.choice(list(group))
+        # глубокая копия, чтобы не испортить банк при _perturb_inplace
+        st = {"qpos": st0["qpos"].copy(), "qvel": st0["qvel"].copy(), "ctrl": st0["ctrl"].copy()}
+        return rid, st  
+    
+    def clear_state_ring(self):
+        self._ep_state_ring.clear()
+
+    def new_root(self):        
+        # обычный путь: НОВЫЙ «корень»
+        self._ep_root_id = self._root_counter
+        self._root_counter += 1
+    
+
+
+    def _record_step_state(self):
+        # вызываем каждый step — складываем снимки в кольцо
+        self._ep_state_ring.append(self.env._snapshot_state())
+
+    def _push_success_suffixes(self):
+        if not self._ep_state_ring:
+            return
+
+        # определяем корень; на всякий случай создадим, если его ещё нет
+        rid = self._ep_root_id
+        if rid is None:
+            rid = self._root_counter
+            self._root_counter += 1
+            self._ep_root_id = rid
+
+        # создаём группу при первом успехе этого root_id
+        if rid not in self._suffix_groups:
+            if len(self._suffix_groups) % 3 == 0:
+                print(f"Replay groups count: {len(self._suffix_groups)}")
+            from collections import deque
+            self._suffix_groups[rid] = deque(maxlen=self.suffix_per_group_capacity)
+            self._suffix_group_order.append(rid)
+            # выселение старых групп при переполнении
+            while len(self._suffix_group_order) > self.suffix_groups_capacity:
+                old = self._suffix_group_order.popleft()
+                self._suffix_groups.pop(old, None)
+        else:
+            print(f"Adding to {rid} with {len(self._suffix_groups[rid])} tracks.")
+
+        group = self._suffix_groups[rid]
+
+        last_idx = len(self._ep_state_ring) - 1
+        for h in self._h_steps:
+            if last_idx - h >= 0:
+                st0 = self._ep_state_ring[last_idx - h]
+                # глубокая копия
+                group.append({
+                    "qpos": st0["qpos"].copy(),
+                    "qvel": st0["qvel"].copy(),
+                    "ctrl": st0["ctrl"].copy(),
+                })
+
+
 
 
 # ========= Pick & Hold (lift) — HER-совместимая обёртка поверх TouchCubeHER_Shaped c куррикулумом =========
@@ -343,10 +438,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.w_press = 0.8      # штраф за опору на мир (не дискретный, а непрерывный)
         # self.w_share можно не вводить: используем уже существующий onefinger_pen через (1 - bilat)
 
-        # ---- Suffix Replay (Backplay) конфиг ----
-        self.suffix_replay_prob = 0.30   # вероятность стартовать эпизод из «хвоста» успеха
-        self.suffix_horizons_sec = [1.0, 2.0]  # брать снимки за 1–2 c до финала
-        self.suffix_bank_capacity = 200   # сколько эпизодов с успехом хранить
+
 
         # шум (небольшой), чтобы не переобучаться на ровно тот же кадр
         noise_alpha = 0.5
@@ -361,25 +453,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._cube_qadr = int(self.base.model.jnt_qposadr[jid_cube_free])  # qpos-адрес
         self._cube_dadr = int(self.base.model.jnt_dofadr[jid_cube_free])   # qvel-адрес
 
-        # предрасчёт горизонтов ...
-        self._h_steps = [
-            max(1, int(sec / (self.base.dt * self.base.substeps)))
-            for sec in self.suffix_horizons_sec
-        ]
 
-        # буфер кадров эпизода
-        from collections import deque
-        self._ep_state_ring = deque(maxlen=max(self._h_steps) + 5)
-
-        # --- ГРУППОВЫЙ банк: root_id -> deque[снапшоты]
-        self.suffix_groups_capacity = 120                 # макс. число уникальных "корневых" траекторий
-        self.suffix_per_group_capacity = max(6, len(self._h_steps) * 3)  # сколько кадров храним на группу
-        self._suffix_groups: dict[int, deque] = {}        # {root_id: deque([state_dict, ...])}
-        self._suffix_group_order = deque()                # FIFO порядок для выселения групп при переполнении
-
-        # учёт корней эпизодов
-        self._root_counter = 0
-        self._ep_root_id: int | None = None
 
         # флаг тренировочного режима
         self._train_mode = True
@@ -387,6 +461,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.world_support_penalty_obj = WorldSupportPenalty(self)
         self.world_support_share_penalty_obj = WorldSupportPenalty(self, world_support_params=dict(w_force_abs=0.0, w_force_comp=1.0, w_count=0.0))
         self.bilateral_contact_balance_obj = BilateralContactBalance(self)
+
+        self.replay_buffer = ReplayBuffer(self)
+        self.suffix_replay_prob = 0.30   # вероятность стартовать эпизод из «хвоста» успеха
 
 
 
@@ -622,25 +699,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return g_eff, phi_grip, details
 
 
-    def _snapshot_state(self) -> dict:
-        # снимок полного состояния MuJoCo-базы
-        return self.base.get_mj_state()
+
     
-    def _suffix_sample(self):
-        """Равновероятно по root-группам, затем случайный кадр внутри группы.
-        Возвращает (root_id, deepcopy(state)) или (None, None) если пусто."""
-        import random
-        if not self._suffix_groups:
-            return None, None
-        roots = list(self._suffix_groups.keys())
-        rid = random.choice(roots)
-        group = self._suffix_groups.get(rid, None)
-        if not group:
-            return None, None
-        st0 = random.choice(list(group))
-        # глубокая копия, чтобы не испортить банк при _perturb_inplace
-        st = {"qpos": st0["qpos"].copy(), "qvel": st0["qvel"].copy(), "ctrl": st0["ctrl"].copy()}
-        return rid, st    
+ 
 
     def _perturb_inplace(self, st: dict):
         # лёгкий шум: рука + свободный куб
@@ -672,48 +733,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._grip_phi_last = 0.0
         self._t_since_reset = 0
 
-    def _record_step_state(self):
-        # вызываем каждый step — складываем снимки в кольцо
-        self._ep_state_ring.append(self._snapshot_state())
-
-    def _push_success_suffixes(self):
-        if not self._ep_state_ring:
-            return
-
-        # определяем корень; на всякий случай создадим, если его ещё нет
-        rid = self._ep_root_id
-        if rid is None:
-            rid = self._root_counter
-            self._root_counter += 1
-            self._ep_root_id = rid
-
-        # создаём группу при первом успехе этого root_id
-        if rid not in self._suffix_groups:
-            if len(self._suffix_groups) % 3 == 0:
-                print(f"Replay groups count: {len(self._suffix_groups)}")
-            from collections import deque
-            self._suffix_groups[rid] = deque(maxlen=self.suffix_per_group_capacity)
-            self._suffix_group_order.append(rid)
-            # выселение старых групп при переполнении
-            while len(self._suffix_group_order) > self.suffix_groups_capacity:
-                old = self._suffix_group_order.popleft()
-                self._suffix_groups.pop(old, None)
-        else:
-            print(f"Adding to {rid} with {len(self._suffix_groups[rid])} tracks.")
-
-        group = self._suffix_groups[rid]
-
-        last_idx = len(self._ep_state_ring) - 1
-        for h in self._h_steps:
-            if last_idx - h >= 0:
-                st0 = self._ep_state_ring[last_idx - h]
-                # глубокая копия
-                group.append({
-                    "qpos": st0["qpos"].copy(),
-                    "qvel": st0["qvel"].copy(),
-                    "ctrl": st0["ctrl"].copy(),
-                })
-
+    def _snapshot_state(self) -> dict:
+        # снимок полного состояния MuJoCo-базы
+        return self.base.get_mj_state()    
 
 
 
@@ -753,12 +775,12 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._grasp_ever = False
         self._grip_phi_last = 0.0
 
+        self.replay_buffer.clear_state_ring()
         # --- Suffix replay reset (только в тренировке) ---
-        self._ep_state_ring.clear()
-        if self._suffix_groups: # and (self._train_mode):
+        if True: # and (self._train_mode):
             import random
             if random.random() < self.suffix_replay_prob:
-                rid, st = self._suffix_sample()
+                rid, st = self.replay_buffer._suffix_sample()
                 if st is not None:
                     self._perturb_inplace(st)
                     self._restore_state(st)
@@ -775,10 +797,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
                     return self._pack(obs_vec), info
                 else:
                     print("Bank has no tracks.")
-
-        # обычный путь: НОВЫЙ «корень»
-        self._ep_root_id = self._root_counter
-        self._root_counter += 1
+        self.replay_buffer.new_root()
 
         info["z_target"] = float(self._z_target)
         info["target_phase"] = int(self._train_stage)
@@ -1069,7 +1088,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # обновим историю для follow
         self._update_kin_hist()
 
-        self._record_step_state()
+        self.replay_buffer._record_step_state()
 
         # надёжный захват
         grasp_ok, grasp_score, grasp_det = self._reliable_grasp(ws_now=ws)
