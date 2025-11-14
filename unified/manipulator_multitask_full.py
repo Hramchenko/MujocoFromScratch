@@ -196,6 +196,100 @@ class GraspDetection(EnvParameter):
     def step(self):
         pass
 
+
+class ReliableGrasp(EnvParameter):
+
+    def __init__(self, env):
+        super().__init__(env)
+        
+
+class EffectiveGripStrength(EnvParameter):
+
+    def __init__(self, env):
+        super().__init__(env)
+        # нормировки (см. forcerange в model.xml)
+        self._tau_arm_norm  = 10.0       # ~ forcerange актуаторов плеча/локтя
+        self._tau_grip_norm = 10.0       # ~ forcerange a_grip
+
+        # подавление "мир держит"
+        self.ws_grip_alpha = 0.6         # чем больше — тем сильнее штрафуем опору о мир
+        # гейт "вдавливаем вниз"
+        self.push_z_gate = 0.012         # м/шаг: начиная с ~1.2 см/шаг считаем это прижиманием
+        self.grip_boost_bilat = True     # усиливать метрическую за счёт двусторонности контакта
+
+        # индексы степеней свободы для чтения qfrc_actuator
+        m = self.base.model
+        self._dof_yaw   = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_yaw")])
+        self._dof_pitch = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_pitch")])
+        self._dof_elbow = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_elbow")])
+        if getattr(self.base, "has_gripper", False):
+            self._dof_grip  = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_finger_l")])
+        else:
+            self._dof_grip = None
+
+        # шкала сил контакта по массе куба (≈ 3·mg — "уверенный" пинч)
+        g_mag = float(np.linalg.norm(m.opt.gravity))
+        m_cube = float(m.body_mass[self.base.cube_body])
+        self._pinch_norm_newton = max(1e-6, 3.0 * m_cube * g_mag)
+
+    def _joint_torques(self):
+        """Абсолютные обобщённые усилия от актуаторов по DOF (|qfrc_actuator|)."""
+        qfrc = self.base.data.qfrc_actuator
+        tau_y = abs(float(qfrc[self._dof_yaw]))
+        tau_p = abs(float(qfrc[self._dof_pitch]))
+        tau_e = abs(float(qfrc[self._dof_elbow]))
+        tau_g = abs(float(qfrc[self._dof_grip])) if self._dof_grip is not None else 0.0
+        return tau_y, tau_p, tau_e, tau_g
+    
+    def __call__(self, *args, **kwargs):
+        return self._effective_grip_strength(*args, **kwargs)
+
+
+    def _effective_grip_strength(self, ws_now: float, z_prev: float, z_next: float,
+                                 fL: float, fR: float, bilat: float):
+        """
+        Возвращает (g_eff∈[0..1], φ_grip∈[0..1], детали).
+        g_eff ↑ при росте крутящего момента схвата и минимальной парной силы pinch,
+        и ↓ если держит мир (world_support) и/или есть прижим вниз "плечом".
+        """
+        ty, tp, te, tg = self._joint_torques()
+
+        # нормированные моменты
+        tau_arm = np.sqrt(ty*ty + tp*tp + te*te)
+        tau_arm_n  = np.clip(tau_arm / (np.sqrt(3.0) * self._tau_arm_norm), 0.0, 1.5)
+        tau_grip_n = np.clip(tg       / self._tau_grip_norm,               0.0, 1.5)
+
+        # прокси "силы сжатия" из контактов: ограничиваем по min(fL,fR)
+        pinch_n = np.clip(min(fL, fR) / self._pinch_norm_newton, 0.0, 1.5)
+
+        # мир держит? — подавляем
+        sfree = np.clip(1.0 - float(ws_now), 0.0, 1.0) ** self.ws_grip_alpha
+
+        # прижим вниз (z падает) + высокие моменты руки → ещё подавление
+        z_drop   = max(0.0, float(z_prev - z_next))
+        push_gate = np.clip(z_drop / self.push_z_gate, 0.0, 1.0)
+        anti_push = 1.0 - np.clip(0.6 * tau_arm_n * push_gate, 0.0, 0.9)
+
+        # комбинируем (геометрическое среднее: нужен и момент схвата, и контактный пинч)
+        base = np.sqrt(max(tau_grip_n * max(pinch_n, 0.15), 0.0))
+        if self.grip_boost_bilat:
+            base *= (0.4 + 0.6 * float(np.clip(bilat, 0.0, 1.0)))
+
+        g_eff = float(np.clip(base * sfree * anti_push, 0.0, 1.0))
+        # потенциальная функция из g_eff: плавная монотонная, в [0..1]
+        phi_grip = float(np.log1p(4.0 * g_eff) / np.log1p(4.0))
+
+        details = {
+            "tau_grip": float(tg),
+            "tau_arm":  float(tau_arm),
+            "pinch_minN": float(min(fL, fR)),
+            "sfree": sfree,
+            "anti_push": anti_push,
+            "eff": g_eff,
+        }
+        return g_eff, phi_grip, details
+
+
 from replay_buffer import ReplayBuffer
 
 
@@ -315,30 +409,13 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.w_grip_pbrs = 1.2           # вес PBRS по усилию захвата
         self._grip_phi_last = 0.0        # прошлое значение потенциала
 
-        # нормировки (см. forcerange в model.xml)
-        self._tau_arm_norm  = 10.0       # ~ forcerange актуаторов плеча/локтя
-        self._tau_grip_norm = 10.0       # ~ forcerange a_grip
 
-        # подавление "мир держит"
-        self.ws_grip_alpha = 0.6         # чем больше — тем сильнее штрафуем опору о мир
-        # гейт "вдавливаем вниз"
-        self.push_z_gate = 0.012         # м/шаг: начиная с ~1.2 см/шаг считаем это прижиманием
-        self.grip_boost_bilat = True     # усиливать метрическую за счёт двусторонности контакта
 
-        # индексы степеней свободы для чтения qfrc_actuator
-        m = self.base.model
-        self._dof_yaw   = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_yaw")])
-        self._dof_pitch = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_pitch")])
-        self._dof_elbow = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_elbow")])
-        if getattr(self.base, "has_gripper", False):
-            self._dof_grip  = int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "j_finger_l")])
-        else:
-            self._dof_grip = None
 
-        # шкала сил контакта по массе куба (≈ 3·mg — "уверенный" пинч)
-        g_mag = float(np.linalg.norm(m.opt.gravity))
-        m_cube = float(m.body_mass[self.base.cube_body])
-        self._pinch_norm_newton = max(1e-6, 3.0 * m_cube * g_mag)
+
+
+
+
 
         # --- Phase-free reward weights ---
         self.w_press = 0.8      # штраф за опору на мир (не дискретный, а непрерывный)
@@ -367,6 +444,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.world_support_penalty_obj = WorldSupportPenalty(self)
         self.world_support_share_penalty_obj = WorldSupportPenalty(self, world_support_params=dict(w_force_abs=0.0, w_force_comp=1.0, w_count=0.0))
         self.bilateral_contact_balance_obj = BilateralContactBalance(self)
+        self.effective_grip_strength_obj = EffectiveGripStrength(self)
 
         self.replay_buffer = ReplayBuffer(self)
         self.suffix_replay_prob = 0.30   # вероятность стартовать эпизод из «хвоста» успеха
@@ -470,22 +548,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         vo = (po1 - po0) / dt
         return ve, vo, dt
 
-    # === Follow score: объект следует хвату ===
-    def _follow_score(self) -> float:
-        ve, vo, _ = self._instant_velocities()
-        ve_n = np.linalg.norm(ve)
-        vo_n = np.linalg.norm(vo)
-        if ve_n < self.follow_vmin:
-            s = 0.0
-        else:
-            rel_err = np.linalg.norm(vo - ve) / (ve_n + 1e-6)
-            base = np.clip(1.0 - rel_err, 0.0, 1.0)
-            cos = float(np.dot(ve, vo) / (max(ve_n * vo_n, 1e-6)))
-            dir_gate = np.clip((cos - self.follow_cos_min) / (1.0 - self.follow_cos_min + 1e-6), 0.0, 1.0)
-            s = base * dir_gate
-        # EMA от «дребезга»
-        self._ema_follow = (1 - self._ema_beta) * self._ema_follow + self._ema_beta * s
-        return float(self._ema_follow)
+
 
     def _recent_two_finger_touches(self) -> bool:
         # если клешня есть — хотим мягкую проверку двустороннего касания
@@ -529,7 +592,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             z0 = float(self._kin_hist[-2][2][2])
             z1 = float(self._kin_hist[-1][2][2])
 
-        g_eff, phi_g, det_g = self._effective_grip_strength(ws_now=ws_now, z_prev=z0, z_next=z1,
+        g_eff, phi_g, det_g = self.effective_grip_strength_obj(ws_now=ws_now, z_prev=z0, z_next=z1,
                                                              fL=fL, fR=fR, bilat=bilat)
 
         # мягко усиливаем follow-score через силу захвата (без жёсткого порога)
@@ -551,58 +614,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         return ok, float(self._ema_follow), details
 
 
-    def _joint_torques(self):
-        """Абсолютные обобщённые усилия от актуаторов по DOF (|qfrc_actuator|)."""
-        qfrc = self.base.data.qfrc_actuator
-        tau_y = abs(float(qfrc[self._dof_yaw]))
-        tau_p = abs(float(qfrc[self._dof_pitch]))
-        tau_e = abs(float(qfrc[self._dof_elbow]))
-        tau_g = abs(float(qfrc[self._dof_grip])) if self._dof_grip is not None else 0.0
-        return tau_y, tau_p, tau_e, tau_g
 
-    def _effective_grip_strength(self, ws_now: float, z_prev: float, z_next: float,
-                                 fL: float, fR: float, bilat: float):
-        """
-        Возвращает (g_eff∈[0..1], φ_grip∈[0..1], детали).
-        g_eff ↑ при росте крутящего момента схвата и минимальной парной силы pinch,
-        и ↓ если держит мир (world_support) и/или есть прижим вниз "плечом".
-        """
-        ty, tp, te, tg = self._joint_torques()
-
-        # нормированные моменты
-        tau_arm = np.sqrt(ty*ty + tp*tp + te*te)
-        tau_arm_n  = np.clip(tau_arm / (np.sqrt(3.0) * self._tau_arm_norm), 0.0, 1.5)
-        tau_grip_n = np.clip(tg       / self._tau_grip_norm,               0.0, 1.5)
-
-        # прокси "силы сжатия" из контактов: ограничиваем по min(fL,fR)
-        pinch_n = np.clip(min(fL, fR) / self._pinch_norm_newton, 0.0, 1.5)
-
-        # мир держит? — подавляем
-        sfree = np.clip(1.0 - float(ws_now), 0.0, 1.0) ** self.ws_grip_alpha
-
-        # прижим вниз (z падает) + высокие моменты руки → ещё подавление
-        z_drop   = max(0.0, float(z_prev - z_next))
-        push_gate = np.clip(z_drop / self.push_z_gate, 0.0, 1.0)
-        anti_push = 1.0 - np.clip(0.6 * tau_arm_n * push_gate, 0.0, 0.9)
-
-        # комбинируем (геометрическое среднее: нужен и момент схвата, и контактный пинч)
-        base = np.sqrt(max(tau_grip_n * max(pinch_n, 0.15), 0.0))
-        if self.grip_boost_bilat:
-            base *= (0.4 + 0.6 * float(np.clip(bilat, 0.0, 1.0)))
-
-        g_eff = float(np.clip(base * sfree * anti_push, 0.0, 1.0))
-        # потенциальная функция из g_eff: плавная монотонная, в [0..1]
-        phi_grip = float(np.log1p(4.0 * g_eff) / np.log1p(4.0))
-
-        details = {
-            "tau_grip": float(tg),
-            "tau_arm":  float(tau_arm),
-            "pinch_minN": float(min(fL, fR)),
-            "sfree": sfree,
-            "anti_push": anti_push,
-            "eff": g_eff,
-        }
-        return g_eff, phi_grip, details
 
 
 
@@ -1011,7 +1023,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             z0 = float(self._kin_hist[-2][2][2])
             z1 = float(self._kin_hist[-1][2][2])
 
-        g_eff, grip_phi, grip_det = self._effective_grip_strength(
+        g_eff, grip_phi, grip_det = self.effective_grip_strength_obj(
             ws_now=ws, z_prev=z0, z_next=z1, fL=fL, fR=fR, bilat=bilat
         )        
 
@@ -1138,7 +1150,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             info.pop("is_success_stage", None)
 
         if term_success and (self.stage >= 3):
-            self._push_success_suffixes()    
+            self.replay_buffer._push_success_suffixes()    
 
         return self._pack(obs_vec), float(r), term, trunc, info
 
