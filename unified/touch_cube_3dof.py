@@ -33,7 +33,7 @@ from model import MJCF
 class ShapingCfg:
     alpha: float = 5.0  # вес разностной награды (метры -> награда)
 
-class Penalty:
+class EnvParameter:
 
     def __init__(self, env):
         self.env = env
@@ -45,18 +45,24 @@ class Penalty:
     @property
     def model(self):
         return self.env.model
+    
+    @property
+    def base(self):
+        return self.env.base
 
-def get_joint_ids(env):
-    result = [mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in env.joint_names]
+
+
+def get_joint_ids(env, joint_names):
+    result = [mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in joint_names]
     return result
 
 
-class JointLimitsPenalty(Penalty):
+class JointLimitsPenalty(EnvParameter):
 
     def __init__(self, env,width=0.15):
         super().__init__(env)
         self.width = width
-        self.jnt_ids      = get_joint_ids(env)
+        self.jnt_ids      = get_joint_ids(env, env.joint_names)
         self.jnt_ranges   = np.vstack([env.model.jnt_range[jid] for jid in self.jnt_ids])
         assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"        
 
@@ -88,7 +94,7 @@ class JointLimitsPenalty(Penalty):
         return pen    
 
 
-class PosturePenalty(Penalty):
+class PosturePenalty(EnvParameter):
 
     def __init__(self, env):
         super().__init__(env)
@@ -120,7 +126,7 @@ class PosturePenalty(Penalty):
         return pen
 
 
-class CubePushPenalty(Penalty):
+class CubePushPenalty(EnvParameter):
 
     def __init__(self, env,         
                     w_push_pen_contact = 1.0,
@@ -200,7 +206,48 @@ class CubePushPenalty(Penalty):
                     right = True
             if left and right:
                 return True
-        return False        
+        return False    
+
+
+class FloorContactDetection(EnvParameter):
+
+    def __init__(self, env):
+        super().__init__(env)
+
+    def reset(self):
+        pass
+
+    def step(self):
+        result = self._floor_contact()
+        return float(result)
+
+    def _floor_contact(self) -> bool:
+        env = self.env
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = con.geom1, con.geom2
+            if (g1 == env.floor_gid and (g2 in env.arm_non_eef_gids or g2 in env.eef_gids)) or \
+               (g2 == env.floor_gid and (g1 in env.arm_non_eef_gids or g1 in env.eef_gids)):
+                return True
+        return False
+
+
+class EnergyPenalty(EnvParameter):
+
+    def __init__(self, env):
+        super().__init__(env)
+        self.joint_ids = get_joint_ids(env, env.joint_names)
+
+    def reset(self):
+        pass
+
+    def step(self):
+        # энергетические штрафы (реальные обобщенные силы)
+        tau_bias   = np.linalg.norm(self.data.qfrc_bias[self.joint_ids])     # C+G
+        tau_act    = np.linalg.norm(self.data.qfrc_actuator[self.joint_ids]) # от актуаторов
+        energy_pen = 0.0002 * tau_bias + 0.0005 * tau_act  
+        return energy_pen      
+
 
 
 # ваша исходная среда (PPO не ломаем)
@@ -216,7 +263,6 @@ class TouchCube3DOF(gym.Env):
 
         self.model = mujoco.MjModel.from_xml_string(MJCF)
         self.data  = mujoco.MjData(self.model)
-
 
         # ids
         self.eef_site  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE,  "eef_site")
@@ -270,7 +316,7 @@ class TouchCube3DOF(gym.Env):
         # действие = приращение к текущей целевой позе (рад)
         self.action_scale = np.array([0.15, 0.15, 0.15, 0.30], dtype=np.float64)
         self.joint_names  = ["j_yaw", "j_pitch", "j_elbow"]
-        self.jnt_ids      = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in self.joint_names]
+        self.jnt_ids      = get_joint_ids(self, self.joint_names) #[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in self.joint_names]
         self.jnt_ranges   = np.vstack([self.model.jnt_range[jid] for jid in self.jnt_ids])
         assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"
 
@@ -304,6 +350,8 @@ class TouchCube3DOF(gym.Env):
         self.limits_penalty_obj = JointLimitsPenalty(self, width=0.15)
         self.posture_penalty_obj = PosturePenalty(self)
         self.cube_push_penalty_obj = CubePushPenalty(self, **cube_push_penalty_params)
+        self.floor_contact_detector = FloorContactDetection(self)
+        self.energy_penalty_obj = EnergyPenalty(self)
 
     def seed(self, seed=None):
         self._rng = np.random.default_rng(seed)
@@ -392,8 +440,6 @@ class TouchCube3DOF(gym.Env):
         self._prev_cube_pos = self._cube_pos().copy()
         self.cube_push_penalty_obj.set_mj_state()
 
-
-
     def step(self, action):
         action = np.clip(action, -1.0, 1.0).astype(np.float64)
 
@@ -438,14 +484,15 @@ class TouchCube3DOF(gym.Env):
         posture_pen = self.posture_penalty_obj.step() #self._posture_penalty(self.data.qpos[:3])
         time_pen    = self.time_penalty
 
-        # энергетические штрафы (реальные обобщенные силы)
-        tau_bias   = np.linalg.norm(self.data.qfrc_bias[:3])     # C+G
-        tau_act    = np.linalg.norm(self.data.qfrc_actuator[:3]) # от актуаторов
-        energy_pen = 0.0002 * tau_bias + 0.0005 * tau_act
+        # # энергетические штрафы (реальные обобщенные силы)
+        # tau_bias   = np.linalg.norm(self.data.qfrc_bias[:3])     # C+G
+        # tau_act    = np.linalg.norm(self.data.qfrc_actuator[:3]) # от актуаторов
+        # energy_pen = 0.0002 * tau_bias + 0.0005 * tau_act
+        energy_pen = self.energy_penalty_obj.step()
 
         # контакт с полом
-        touch_floor = self._floor_contact()
-        floor_pen   = self.floor_penalty if touch_floor else 0.0
+        touch_floor = self.floor_contact_detector.step()
+        floor_pen   = self.floor_penalty*touch_floor
 
         # плохие контакты с кубом + «проталкивание»
         push_pen = self.cube_push_penalty_obj.step()
@@ -469,17 +516,6 @@ class TouchCube3DOF(gym.Env):
             "push_pen": push_pen
         }
         return obs, reward, terminated, truncated, info
-
-
-    def _floor_contact(self) -> bool:
-        for i in range(self.data.ncon):
-            con = self.data.contact[i]
-            g1, g2 = con.geom1, con.geom2
-            if (g1 == self.floor_gid and (g2 in self.arm_non_eef_gids or g2 in self.eef_gids)) or \
-               (g2 == self.floor_gid and (g1 in self.arm_non_eef_gids or g1 in self.eef_gids)):
-                return True
-        return False
-
 
     def _eef_pos(self) -> np.ndarray:
         mujoco.mj_forward(self.model, self.data)

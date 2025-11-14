@@ -43,6 +43,162 @@ register_task("touch", _build_touch, [1, 0])
 # register_task("lift", build_pick_and_lift, [0, 1])
 
 
+class WorldSupportPenalty(EnvParameter):
+
+    def __init__(self, env, world_support_params={}):
+        super().__init__(env)
+        self.ws_params = world_support_params
+
+    def reset(self):
+        pass
+
+    def step(self):
+        result = self.world_support(**self.ws_params)
+        return result
+
+    def world_support(self_, include_friction: bool = True,
+                    k_abs: float = 0.5,         # чувствительность по абсолютной силе мира ~ mg*k_abs
+                    w_force_abs: float = 0.5,   # веса смешивания индексов (сумма не обяз. =1)
+                    w_force_comp: float = 0.4,
+                    w_count: float = 0.1,
+                    eps: float = 1e-8,
+                    ):
+        """
+        Оценивает, насколько сильно кубик опирается на МИР (0..1).
+        Учитывает вертикальную опору (стол) и боковые подпоры (стены).
+
+        include_friction: если True, учитывает и тангенциальные силы контактов (полезно при боковых подпорах).
+        k_abs: масштаб чувствительности для абсолютного индекса по массе (mg). Меньше -> насыщение быстрее.
+        *-weights: веса для смешивания компонент (см. ниже).
+
+        Возвращает:
+        score in [0,1], а при return_details=True ещё и словарь с компонентами.
+        """
+
+        self = self_.env.base
+
+        # --- 1) подготовка наборов геомов ---
+        # геомы робота (рука + eef + пальцы), чтобы отличать их от "мира"
+        robot_gids = set(self.arm_non_eef_gids) | set(self.eef_gids)
+        cube_gid   = int(self.cube_gid)
+
+        # единичный вектор «вверх» по гравитации (для отладочной метрики, если понадобится)
+        g = np.array(self.model.opt.gravity, dtype=float)
+
+        # масса куба и «эталонная» сила
+        cube_bid = int(self.cube_body)
+        m = float(self.model.body_mass[cube_bid])
+        mg = m * np.linalg.norm(g)
+
+        # --- 2) суммируем контактные силы по миру и по роботу ---
+        # Используем mj_contactForce -> сила в КОНТАКТНОЙ РАМКЕ (берём норму первых 3 компонент, force-only).
+        Fw = 0.0  # суммарная сила контактов "мир↔куб"
+        Fr = 0.0  # суммарная сила контактов "робот↔куб"
+        Nw = 0    # счётчик мировых контактов
+        Nr = 0    # счётчик робот-контактов
+
+        # буфер под mj_contactForce
+        cf = np.zeros(6, dtype=float)
+
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+
+            # оставляем только контакты с КУБОМ
+            if not (g1 == cube_gid or g2 == cube_gid):
+                continue
+
+            # оппонент куба
+            other = g2 if g1 == cube_gid else g1
+
+            # сила в контактной РАМКЕ (f_n, f_t1, f_t2, ...); берём либо только нормаль, либо норму силы
+            mujoco.mj_contactForce(self.model, self.data, i, cf)
+            if include_friction:
+                fmag = float(np.linalg.norm(cf[:3]))
+            else:
+                fmag = float(max(cf[0], 0.0))  # нормальная составляющая (вперёд по нормали)
+
+            # классификация: робот vs мир
+            if other in robot_gids:
+                Fr += fmag
+                Nr += 1
+            else:
+                Fw += fmag
+                Nw += 1
+
+        # --- 3) индексы 0..1 ---
+        # Абсолютный: растёт с суммой мировых сил и быстро насыщается около ~ k_abs * mg
+        # (даже если робот почти не давит — этот индекс покажет "на столе ≈ 1")
+        s_abs = 1.0 - np.exp(- Fw / (max(k_abs * mg, eps)))
+
+        # Конкурентный: доля мира против робота (если робот начинает «брать на себя», индекс падает)
+        s_comp = Fw / (Fw + Fr + eps)
+
+        # Контактный: мягкая доля по счёту контактов, помогает быть чувствительным к "лёгкому" pinch
+        s_cnt = Nw / (Nw + Nr + eps)
+
+        # Итог: выпуклая смесь (веса можно подстроить; по умолчанию ориентируемся на силы)
+        score = float(np.clip(w_force_abs * s_abs + w_force_comp * s_comp + w_count * s_cnt, 0.0, 1.0))
+
+        return score
+
+
+class BilateralContactBalance(EnvParameter):
+
+    def __init__(self, env):
+        super().__init__(env)
+   
+    def __call__(self):
+        return self._bilateral_contact_balance()
+
+    # --- Сумма сил контактов по левой/правой створке; баланс 0..1 (1 = двусторонний) ---
+    def _bilateral_contact_balance(self):
+        """
+        Возвращает: balance(0..1), f_left, f_right.
+        Суммируем величину контактной силы (|fn|+|ft|) для контактов cube<->finger_L / cube<->finger_R.
+        """
+        if not getattr(self.base, "has_gripper", False):
+            return 1.0, 0.0, 0.0
+        m, d = self.base.model, self.base.data
+        cube_gid = self.base.cube_gid
+        left_set  = set(self.base.fing_l_gids)
+        right_set = set(self.base.fing_r_gids)
+        buf = np.zeros(6, dtype=np.float64)
+        fL = fR = 0.0
+        for i in range(int(d.ncon)):
+            con = d.contact[i]
+            g1, g2 = int(con.geom1), int(con.geom2)
+            if cube_gid not in (g1, g2):
+                continue
+            mujoco.mj_contactForce(m, d, i, buf)
+            fn = abs(buf[0]); ft = (abs(buf[1]) + abs(buf[2]))
+            fmag = float(fn + ft)
+            other = g2 if g1 == cube_gid else g1
+            if other in left_set:
+                fL += fmag
+            elif other in right_set:
+                fR += fmag
+        denom = max(fL + fR, 1e-8)
+        balance = 2.0 * min(fL, fR) / denom   # 0..1
+        return float(balance), float(fL), float(fR)
+
+
+# --- Reliable Grasp: object follows gripper without world support ---
+class GraspDetection(EnvParameter):
+
+    def __init__(self, env):
+        super().__init__(env)
+
+
+    def reset(self):
+        pass
+
+    def step(self):
+        pass
+
+
+    
+
 
 # ========= Pick & Hold (lift) — HER-совместимая обёртка поверх TouchCubeHER_Shaped c куррикулумом =========
 class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
@@ -228,6 +384,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # флаг тренировочного режима
         self._train_mode = True
 
+        self.world_support_penalty_obj = WorldSupportPenalty(self)
+        self.world_support_share_penalty_obj = WorldSupportPenalty(self, world_support_params=dict(w_force_abs=0.0, w_force_comp=1.0, w_count=0.0))
+        self.bilateral_contact_balance_obj = BilateralContactBalance(self)
+
 
 
     def observation_extra_size(self):
@@ -378,7 +538,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._ema_follow = (1 - self._ema_beta) * self._ema_follow + self._ema_beta * s_follow
 
         # двусторонность и компоненты "эффективного усилия"
-        bilat, fL, fR = self._bilateral_contact_balance()
+        bilat, fL, fR = self.bilateral_contact_balance_obj()
         # предыдущая и текущая высота для анти-пуш гейта
         if len(self._kin_hist) < 2:
             z0 = z1 = float(self._cube()[2])
@@ -407,38 +567,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         details.update(det_g)
         return ok, float(self._ema_follow), details
 
-
-
-    # --- Сумма сил контактов по левой/правой створке; баланс 0..1 (1 = двусторонний) ---
-    def _bilateral_contact_balance(self):
-        """
-        Возвращает: balance(0..1), f_left, f_right.
-        Суммируем величину контактной силы (|fn|+|ft|) для контактов cube<->finger_L / cube<->finger_R.
-        """
-        if not getattr(self.base, "has_gripper", False):
-            return 1.0, 0.0, 0.0
-        m, d = self.base.model, self.base.data
-        cube_gid = self.base.cube_gid
-        left_set  = set(self.base.fing_l_gids)
-        right_set = set(self.base.fing_r_gids)
-        buf = np.zeros(6, dtype=np.float64)
-        fL = fR = 0.0
-        for i in range(int(d.ncon)):
-            con = d.contact[i]
-            g1, g2 = int(con.geom1), int(con.geom2)
-            if cube_gid not in (g1, g2):
-                continue
-            mujoco.mj_contactForce(m, d, i, buf)
-            fn = abs(buf[0]); ft = (abs(buf[1]) + abs(buf[2]))
-            fmag = float(fn + ft)
-            other = g2 if g1 == cube_gid else g1
-            if other in left_set:
-                fL += fmag
-            elif other in right_set:
-                fR += fmag
-        denom = max(fL + fR, 1e-8)
-        balance = 2.0 * min(fL, fR) / denom   # 0..1
-        return float(balance), float(fL), float(fR)
 
     def _joint_torques(self):
         """Абсолютные обобщённые усилия от актуаторов по DOF (|qfrc_actuator|)."""
@@ -700,94 +828,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
-    def world_support(self_, *, include_friction: bool = True,
-                    k_abs: float = 0.5,         # чувствительность по абсолютной силе мира ~ mg*k_abs
-                    w_force_abs: float = 0.5,   # веса смешивания индексов (сумма не обяз. =1)
-                    w_force_comp: float = 0.4,
-                    w_count: float = 0.1,
-                    eps: float = 1e-8,
-                    ):
-        """
-        Оценивает, насколько сильно кубик опирается на МИР (0..1).
-        Учитывает вертикальную опору (стол) и боковые подпоры (стены).
-
-        include_friction: если True, учитывает и тангенциальные силы контактов (полезно при боковых подпорах).
-        k_abs: масштаб чувствительности для абсолютного индекса по массе (mg). Меньше -> насыщение быстрее.
-        *-weights: веса для смешивания компонент (см. ниже).
-
-        Возвращает:
-        score in [0,1], а при return_details=True ещё и словарь с компонентами.
-        """
-
-        self = self_.base
-
-        # --- 1) подготовка наборов геомов ---
-        # геомы робота (рука + eef + пальцы), чтобы отличать их от "мира"
-        robot_gids = set(self.arm_non_eef_gids) | set(self.eef_gids)
-        cube_gid   = int(self.cube_gid)
-
-        # единичный вектор «вверх» по гравитации (для отладочной метрики, если понадобится)
-        g = np.array(self.model.opt.gravity, dtype=float)
-
-        # масса куба и «эталонная» сила
-        cube_bid = int(self.cube_body)
-        m = float(self.model.body_mass[cube_bid])
-        mg = m * np.linalg.norm(g)
-
-        # --- 2) суммируем контактные силы по миру и по роботу ---
-        # Используем mj_contactForce -> сила в КОНТАКТНОЙ РАМКЕ (берём норму первых 3 компонент, force-only).
-        Fw = 0.0  # суммарная сила контактов "мир↔куб"
-        Fr = 0.0  # суммарная сила контактов "робот↔куб"
-        Nw = 0    # счётчик мировых контактов
-        Nr = 0    # счётчик робот-контактов
-
-
-
-        # буфер под mj_contactForce
-        cf = np.zeros(6, dtype=float)
-
-        for i in range(self.data.ncon):
-            con = self.data.contact[i]
-            g1, g2 = int(con.geom1), int(con.geom2)
-
-            # оставляем только контакты с КУБОМ
-            if not (g1 == cube_gid or g2 == cube_gid):
-                continue
-
-            # оппонент куба
-            other = g2 if g1 == cube_gid else g1
-
-            # сила в контактной РАМКЕ (f_n, f_t1, f_t2, ...); берём либо только нормаль, либо норму силы
-            mujoco.mj_contactForce(self.model, self.data, i, cf)
-            if include_friction:
-                fmag = float(np.linalg.norm(cf[:3]))
-            else:
-                fmag = float(max(cf[0], 0.0))  # нормальная составляющая (вперёд по нормали)
-
-            # классификация: робот vs мир
-            if other in robot_gids:
-                Fr += fmag
-                Nr += 1
-            else:
-                Fw += fmag
-                Nw += 1
-
-        # --- 3) индексы 0..1 ---
-        # Абсолютный: растёт с суммой мировых сил и быстро насыщается около ~ k_abs * mg
-        # (даже если робот почти не давит — этот индекс покажет "на столе ≈ 1")
-        s_abs = 1.0 - np.exp(- Fw / (max(k_abs * mg, eps)))
-
-        # Конкурентный: доля мира против робота (если робот начинает «брать на себя», индекс падает)
-        s_comp = Fw / (Fw + Fr + eps)
-
-        # Контактный: мягкая доля по счёту контактов, помогает быть чувствительным к "лёгкому" pinch
-        s_cnt = Nw / (Nw + Nr + eps)
-
-        # Итог: выпуклая смесь (веса можно подстроить; по умолчанию ориентируемся на силы)
-        score = float(np.clip(w_force_abs * s_abs + w_force_comp * s_comp + w_count * s_cnt, 0.0, 1.0))
-
-
-        return score
 
 
 
@@ -1015,8 +1055,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         dist = float(np.linalg.norm(self._cube() - self._eef()))
         phi_other = self._other_phi()
 
-        ws = float(self.world_support())                 # 0..1
-        wshare = float(self.world_support(w_force_abs=0.0, w_force_comp=1.0, w_count=0.0))
+        ws = float(self.world_support_penalty_obj.step())                 # 0..1
+        wshare = float(self.world_support_share_penalty_obj.step())
         if self._ws_prev is None:
             ws_prev = ws
             wshare_prev = wshare
@@ -1035,7 +1075,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         grasp_ok, grasp_score, grasp_det = self._reliable_grasp(ws_now=ws)
 
         # двусторонний контакт (для плотной награды и анти-«один палец»)
-        bilat, fL, fR = self._bilateral_contact_balance()
+        bilat, fL, fR = self.bilateral_contact_balance_obj()
 
 
         # метрика эффективного захвата и её потенциальная функция для PBRS
