@@ -456,7 +456,9 @@ class TouchCubeHER_Shaped(gym.Env):
         # (опционально) последняя награда/компоненты
         if hasattr(self, "last_reward"):
             snap["reward"] = float(self.last_reward)
-
+        if hasattr(self, "last_reward_components"):
+            for k in self.last_reward_components:
+                snap[f"reward_component/{k}"] = float(self.last_reward_components[k])
         return snap
 
 

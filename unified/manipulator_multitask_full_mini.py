@@ -750,7 +750,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
     # ---------- reward (батчевый для HER) ----------
-    def compute_reward(self, achieved, desired, info_list):
+    def compute_reward(self, achieved, desired, info_list, need_components=False):
         """
         PBRS + дельта-рост куба + other_penalty + sparse(по target_phase).
         Для батча используем target_phase из info['target_phase'] (если нет — берём self.stage).
@@ -815,11 +815,15 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         other_pbrs = gamma*other_phi - other_phi_prev          
 
         total = shaped + phase_pbrs + other + other_pbrs + tgt_pbrs
-
+        total = total.astype(np.float32)
+        
         min_reward = total.min()
         if min_reward < -1000:
             print(f"min reward: {min_reward}")
-        return total.astype(np.float32)
+        if need_components:
+            comps = {"total": total, "shaped": shaped, "phase_pbrs": phase_pbrs, "other": other, "other_pbrs": other_pbrs, "tgt_pbrs":tgt_pbrs}
+            return total, comps
+        return total
 
 
 
@@ -1115,7 +1119,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
-        reward_core = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward]).item()
+        self.last_reward, self.last_reward_components = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward], need_components=True)
+        reward_core = self.last_reward.item()
 
         self._grip_phi_last = float(grip_phi)
 

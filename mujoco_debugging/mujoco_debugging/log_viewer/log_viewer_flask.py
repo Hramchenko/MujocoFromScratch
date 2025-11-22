@@ -28,7 +28,7 @@ def index():
 
 @app.route("/data")
 def data_api():
-    """Отдаём траекторию и meta в JSON для фронта."""
+    """Отдаём траекторию, meta и компоненты награды."""
     Z = current_app.config.get("TRAJ")
     meta = current_app.config.get("META", {})
     if Z is None:
@@ -44,6 +44,7 @@ def data_api():
     ctrl = np.asarray(Z["ctrl"], dtype=float)
     qfrc = np.asarray(Z["qfrc_actuator"], dtype=float)
 
+    # reward (как раньше)
     if "last_reward" in Z.files:
         reward = np.asarray(Z["last_reward"], dtype=float).ravel().tolist()
     elif "reward" in Z.files:
@@ -51,7 +52,15 @@ def data_api():
     else:
         reward = None
 
-    global DEFAULT_CAMERA
+    # --- НОВОЕ: компоненты награды ---
+    reward_components = {}
+    prefix = "reward_component/"
+    for name in Z.files:
+        if not name.startswith(prefix):
+            continue
+        comp_name = name[len(prefix):]  # всё после "reward_component/"
+        arr = np.asarray(Z[name], dtype=float).ravel()
+        reward_components[comp_name] = arr.tolist()
 
     payload = {
         "t": t.tolist(),
@@ -61,9 +70,10 @@ def data_api():
         "qfrc": qfrc.tolist(),
         "reward": reward,
         "meta": meta,
-        "camera": DEFAULT_CAMERA,    # <-- добавили
+        "reward_components": reward_components,  # <-- НОВОЕ поле
     }
     return jsonify(payload)
+
 
 
 @app.route("/frame")

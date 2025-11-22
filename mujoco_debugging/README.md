@@ -4,6 +4,12 @@
 pip install -e .
 ```
 
+## Запуск просмотрщика
+
+```
+python mujoco_debugging/mujoco_debugging/log_viewer/log_viewer_flask.py --xml unified/model.xml   --traj checkpoints/experiment_37/logs/traj/env05_ep00000.npz
+```
+
 ## Использование
 
 Добавь эти методы в env

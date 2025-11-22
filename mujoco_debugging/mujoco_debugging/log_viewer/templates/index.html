@@ -122,6 +122,28 @@
         flex-direction: column;
       }
     }
+    #reward-components-toggles {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .reward-comp-toggle {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #f3f4f6;
+      font-size: 11px;
+      cursor: pointer;
+      border: 1px solid #e5e7eb;
+    }
+
+    .reward-comp-toggle input {
+      margin-right: 4px;
+    }
+
   </style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
@@ -159,7 +181,11 @@
           <h3>Reward</h3>
           <canvas id="canvas_reward" class="chart-canvas"></canvas>
         </div>
-
+        <div class="card">
+          <h3>Reward components</h3>
+          <canvas id="canvas_reward_components" class="chart-canvas"></canvas>
+          <div id="reward-components-toggles"></div>
+        </div>
         <div class="card">
           <h3>Таймстеп</h3>
           <input id="timeSlider" type="range" min="0" max="0" value="0" step="1">

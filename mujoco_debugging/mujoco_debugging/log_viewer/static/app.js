@@ -8,6 +8,9 @@ let nextFrameIndex = null;
 // состояние камеры (az, el, dist, lookat)
 let camera = null;
 
+// график компонент награды
+let rewardComponentsChart = null;
+
 // ----------------- утилиты -----------------
 
 function toggleMeta() {
@@ -232,7 +235,7 @@ function createCharts(data) {
   const reward = data.reward;
   const default_aspect_ratio = 7;
 
-
+  const rewardComponents = data.reward_components || {};
 
   const timeTicksFormatter = makeTimeTicksFormatter(t);  
 
@@ -411,6 +414,98 @@ function createCharts(data) {
   },
 
   });
+
+
+  // ---------- ГРАФИК КОМПОНЕНТ НАГРАДЫ ----------
+  const compNames = Object.keys(rewardComponents).sort();
+  const rcCanvas = document.getElementById("canvas_reward_components");
+  const rcToggles = document.getElementById("reward-components-toggles");
+
+  if (rcCanvas && rcToggles && compNames.length > 0) {
+    const ctx_rc = rcCanvas.getContext("2d");
+    const datasets = [];
+    rcToggles.innerHTML = ""; // очистим, если что-то было
+
+    compNames.forEach((name, idx) => {
+      const values = rewardComponents[name] || [];
+      // читаем предыдущее состояние из localStorage
+      const storageKey = "rewardComponentVisible." + name;
+      const stored = window.localStorage.getItem(storageKey);
+      const visible = stored === null ? true : stored === "1";
+
+      datasets.push({
+        label: name,
+        data: values,
+        borderWidth: 1,
+        fill: false,
+        hidden: !visible, // Chart.js скроет неактивную серию
+      });
+
+      // создаём переключатель
+      const labelEl = document.createElement("label");
+      labelEl.className = "reward-comp-toggle";
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = visible;
+      checkbox.dataset.index = idx.toString();
+
+      const span = document.createElement("span");
+      span.textContent = name;
+
+      labelEl.appendChild(checkbox);
+      labelEl.appendChild(span);
+      rcToggles.appendChild(labelEl);
+
+      checkbox.addEventListener("change", () => {
+        const checked = checkbox.checked;
+        const datasetIndex = parseInt(checkbox.dataset.index);
+        // переключаем видимость у dataset
+        rewardComponentsChart.data.datasets[datasetIndex].hidden = !checked;
+        rewardComponentsChart.update();
+        // сохраняем состояние
+        window.localStorage.setItem(storageKey, checked ? "1" : "0");
+      });
+    });
+
+    rewardComponentsChart = new Chart(ctx_rc, {
+      type: "line",
+      data: {
+        labels: labels,
+        datasets: datasets,
+      },
+      options: {
+        responsive: true,
+        animation: false,
+        aspectRatio: 2,
+        elements: {
+          point: { radius: 0 },
+        },
+        scales: {
+          x: {
+            title: { display: true, text: "t, s" },
+            ticks: {
+              autoSkip: true,
+              maxTicksLimit: 8,
+              maxRotation: 0,
+              minRotation: 0,
+              callback: timeTicksFormatter,
+            },
+          },
+          y: {
+            title: { display: true, text: "reward components" },
+          },
+        },
+        plugins: {
+          legend: { display: true, position: "bottom" },
+        },
+      },
+    });
+  } else if (rcToggles) {
+    // на всякий случай, если нет компонент — пишем заглушку
+    rcToggles.innerHTML = "<span style='font-size:11px;color:#6b7280;'>нет компонент награды</span>";
+  }
+
 
   // --- slider + статус ---
   const slider = document.getElementById("timeSlider");
