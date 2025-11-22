@@ -51,6 +51,8 @@ def data_api():
     else:
         reward = None
 
+    global DEFAULT_CAMERA
+
     payload = {
         "t": t.tolist(),
         "eef": eef.tolist(),
@@ -59,6 +61,7 @@ def data_api():
         "qfrc": qfrc.tolist(),
         "reward": reward,
         "meta": meta,
+        "camera": DEFAULT_CAMERA,    # <-- добавили
     }
     return jsonify(payload)
 
@@ -98,9 +101,34 @@ def frame_api():
         data.qvel[:] = 0
     mujoco.mj_forward(model, data)
 
+
+    # --- читаем камеру из query-параметров ---
+    az = request.args.get("az", type=float)
+    el = request.args.get("el", type=float)
+    dist = request.args.get("dist", type=float)
+    lx = request.args.get("lx", type=float)
+    ly = request.args.get("ly", type=float)
+    lz = request.args.get("lz", type=float)
+
+    cam = mujoco.MjvCamera()
+    # стартуем с нормального free-view относительно модели
+    mujoco.mjv_defaultFreeCamera(model, cam)
+
+    if az is not None:
+        cam.azimuth = az
+    if el is not None:
+        cam.elevation = el
+    if dist is not None:
+        cam.distance = dist
+    # lookat только если все три пришли
+    if lx is not None and ly is not None and lz is not None:
+        cam.lookat[0] = lx
+        cam.lookat[1] = ly
+        cam.lookat[2] = lz
+
     # Рендер
     renderer = mujoco.Renderer(model, width=width, height=height)
-    renderer.update_scene(data)
+    renderer.update_scene(data, camera=cam)
     img = renderer.render()  # np.array(h, w, 3) uint8
 
     img_pil = Image.fromarray(img)
@@ -129,7 +157,18 @@ def main():
 
     model = mujoco.MjModel.from_xml_path(args.xml)
     data = mujoco.MjData(model)
-    #renderer = mujoco.Renderer(model, width=args.width, height=args.height)
+
+    # ---- дефолтная free-камера для этого model ----
+    _default_cam = mujoco.MjvCamera()
+    mujoco.mjv_defaultFreeCamera(model, _default_cam)
+
+    global DEFAULT_CAMERA
+    DEFAULT_CAMERA = {
+        "azimuth": float(_default_cam.azimuth),
+        "elevation": float(_default_cam.elevation),
+        "distance": float(_default_cam.distance),
+        "lookat": [float(x) for x in _default_cam.lookat],
+    }
 
     app.config["MJ_MODEL"] = model
     app.config["MJ_DATA"] = data

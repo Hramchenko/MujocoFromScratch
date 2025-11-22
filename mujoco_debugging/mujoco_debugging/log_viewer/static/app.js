@@ -1,18 +1,44 @@
 let globalData = null;
 let charts = {};
 
+// очередь кадров (как раньше)
+let isFrameLoading = false;
+let nextFrameIndex = null;
+
+// состояние камеры (az, el, dist, lookat)
+let camera = null;
+
+// ----------------- утилиты -----------------
+
 function toggleMeta() {
-  const box = document.getElementById('meta-box');
+  const box = document.getElementById("meta-box");
   if (!box) return;
   box.style.display =
-    box.style.display === 'none' || box.style.display === '' ? 'block' : 'none';
+    box.style.display === "none" || box.style.display === "" ? "block" : "none";
 }
 
-function updateMjFrame(i) {
-  const canvas = document.getElementById('mj_canvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
+// планируем кадр для индекса i
+function requestFrame(i) {
+  nextFrameIndex = i;
+  if (!isFrameLoading) {
+    const idx = nextFrameIndex;
+    nextFrameIndex = null;
+    loadFrame(idx);
+  }
+}
+
+// реальная загрузка кадра (одна за раз)
+function loadFrame(i) {
+  isFrameLoading = true;
+
+  const canvas = document.getElementById("mj_canvas");
+  if (!canvas) {
+    isFrameLoading = false;
+    return;
+  }
+  const ctx = canvas.getContext("2d");
   const img = new Image();
+
   img.onload = function () {
     const scale = Math.min(
       canvas.clientWidth / img.width,
@@ -27,9 +53,140 @@ function updateMjFrame(i) {
     const y = (canvas.height - h) / 2;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, x, y, w, h);
+
+    isFrameLoading = false;
+    if (nextFrameIndex !== null && nextFrameIndex !== i) {
+      const next = nextFrameIndex;
+      nextFrameIndex = null;
+      loadFrame(next);
+    }
   };
-  img.src = '/frame?i=' + i + '&_=' + Date.now(); // cache bust
+
+  img.onerror = function () {
+    isFrameLoading = false;
+  };
+
+  // собираем query-параметры (индекс + камера)
+  const params = new URLSearchParams();
+  params.set("i", i.toString());
+  if (camera) {
+    params.set("az", camera.azimuth.toString());
+    params.set("el", camera.elevation.toString());
+    params.set("dist", camera.distance.toString());
+    params.set("lx", camera.lookat.x.toString());
+    params.set("ly", camera.lookat.y.toString());
+    params.set("lz", camera.lookat.z.toString());
+  }
+  params.set("_", Date.now().toString()); // cache bust
+
+  img.src = "/frame?" + params.toString();
 }
+
+// ----------------- камера на клиенте -----------------
+
+function initCamera(camData) {
+  if (camData && camData.lookat && camData.lookat.length === 3) {
+    camera = {
+      azimuth: camData.azimuth,
+      elevation: camData.elevation,
+      distance: camData.distance,
+      lookat: {
+        x: camData.lookat[0],
+        y: camData.lookat[1],
+        z: camData.lookat[2],
+      },
+    };
+  } else {
+    // запасной дефолт
+    camera = {
+      azimuth: 90.0,
+      elevation: -30.0,
+      distance: 1.5,
+      lookat: { x: 0.0, y: 0.0, z: 0.5 },
+    };
+  }
+}
+
+function setupCanvasControls() {
+  const canvas = document.getElementById("mj_canvas");
+  if (!canvas) return;
+
+  let isDragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  let dragButton = 0;
+
+  // запрещаем стандартное контекстное меню на canvas
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  canvas.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    isDragging = true;
+    dragButton = e.button; // 0 - лев, 1 - сред, 2 - прав
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+
+  window.addEventListener("mouseup", () => {
+    isDragging = false;
+  });
+
+  canvas.addEventListener("mouseleave", () => {
+    isDragging = false;
+  });
+
+  canvas.addEventListener("mousemove", (e) => {
+    if (!isDragging || !camera) return;
+
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+
+    const slider = document.getElementById("timeSlider");
+    const idx = slider ? parseInt(slider.value) : 0;
+
+    // ЛКМ — вращение вокруг сцены
+    if (dragButton === 0) {
+      const rotateSpeed = 0.3; // градусов на пиксель
+      camera.azimuth -= dx * rotateSpeed;
+      camera.elevation -= dy * rotateSpeed;
+
+      // ограничим наклон, чтобы не переворачивалось
+      if (camera.elevation > 89) camera.elevation = 89;
+      if (camera.elevation < -89) camera.elevation = -89;
+
+      requestFrame(idx);
+    }
+
+    // при желании можно добавить правую кнопку для панорамирования
+  });
+
+  // колесо мыши — зум
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      if (!camera) return;
+      e.preventDefault();
+
+      // deltaY > 0 — вниз (отдаляем), <0 — вверх (приближаем)
+      const zoomFactor = Math.exp(e.deltaY * 0.0015);
+      camera.distance *= zoomFactor;
+
+      const minDist = 0.05;
+      const maxDist = 20.0;
+      if (camera.distance < minDist) camera.distance = minDist;
+      if (camera.distance > maxDist) camera.distance = maxDist;
+
+      const slider = document.getElementById("timeSlider");
+      const idx = slider ? parseInt(slider.value) : 0;
+      requestFrame(idx);
+    },
+    { passive: false }
+  );
+}
+
+// ----------------- построение графиков -----------------
 
 function createCharts(data) {
   const t = data.t;
@@ -38,6 +195,9 @@ function createCharts(data) {
   const ctrl = data.ctrl;
   const qfrc = data.qfrc;
   const reward = data.reward;
+
+  // инициализируем камеру до первого кадра
+  initCamera(data.camera || null);
 
   const labels = t;
   const eef_x = eef.map((row) => row[0]);
@@ -49,119 +209,119 @@ function createCharts(data) {
     dist = to_target.map((row) => Math.hypot(row[0], row[1], row[2]));
   }
 
-  // EEF + dist
-  const ctx_eef = document.getElementById('canvas_eef').getContext('2d');
+  // --- EEF + dist ---
+  const ctx_eef = document.getElementById("canvas_eef").getContext("2d");
   const eefDatasets = [
-    { label: 'eef_x', data: eef_x, borderWidth: 1, fill: false },
-    { label: 'eef_y', data: eef_y, borderWidth: 1, fill: false },
-    { label: 'eef_z', data: eef_z, borderWidth: 1, fill: false }
+    { label: "eef_x", data: eef_x, borderWidth: 1, fill: false },
+    { label: "eef_y", data: eef_y, borderWidth: 1, fill: false },
+    { label: "eef_z", data: eef_z, borderWidth: 1, fill: false },
   ];
   if (dist) {
     eefDatasets.unshift({
-      label: '|to_target|',
+      label: "|to_target|",
       data: dist,
       borderWidth: 1,
-      fill: false
+      fill: false,
     });
   }
 
   charts.eef = new Chart(ctx_eef, {
-    type: 'line',
+    type: "line",
     data: {
       labels: labels,
-      datasets: eefDatasets
+      datasets: eefDatasets,
     },
     options: {
       responsive: true,
       animation: false,
       scales: {
-        x: { title: { display: true, text: 't, s' } },
-        y: { title: { display: true, text: 'EEF / dist' } }
+        x: { title: { display: true, text: "t, s" } },
+        y: { title: { display: true, text: "EEF / dist" } },
       },
       plugins: {
-        legend: { display: true, position: 'bottom' }
-      }
-    }
+        legend: { display: true, position: "bottom" },
+      },
+    },
   });
 
-  // ctrl + tau
-  const ctx_ctrl = document.getElementById('canvas_ctrl').getContext('2d');
+  // --- ctrl + tau ---
+  const ctx_ctrl = document.getElementById("canvas_ctrl").getContext("2d");
   const nu = ctrl[0].length;
   const nv = qfrc[0].length;
 
   const ctrlDatasets = [];
   for (let i = 0; i < Math.min(6, nu); i++) {
     ctrlDatasets.push({
-      label: 'ctrl[' + i + ']',
+      label: "ctrl[" + i + "]",
       data: ctrl.map((row) => row[i]),
       borderWidth: 1,
-      fill: false
+      fill: false,
     });
   }
   for (let i = 0; i < Math.min(3, nv); i++) {
     ctrlDatasets.push({
-      label: 'tau[' + i + ']',
+      label: "tau[" + i + "]",
       data: qfrc.map((row) => row[i]),
       borderWidth: 1,
       fill: false,
-      borderDash: [5, 5]
+      borderDash: [5, 5],
     });
   }
 
   charts.ctrl = new Chart(ctx_ctrl, {
-    type: 'line',
+    type: "line",
     data: {
       labels: labels,
-      datasets: ctrlDatasets
+      datasets: ctrlDatasets,
     },
     options: {
       responsive: true,
       animation: false,
       scales: {
-        x: { title: { display: true, text: 't, s' } },
-        y: { title: { display: true, text: 'ctrl / tau' } }
+        x: { title: { display: true, text: "t, s" } },
+        y: { title: { display: true, text: "ctrl / tau" } },
       },
       plugins: {
-        legend: { display: true, position: 'bottom' }
-      }
-    }
+        legend: { display: true, position: "bottom" },
+      },
+    },
   });
 
-  // reward
+  // --- reward ---
   const ctx_reward = document
-    .getElementById('canvas_reward')
-    .getContext('2d');
+    .getElementById("canvas_reward")
+    .getContext("2d");
   const rewardData = reward || new Array(t.length).fill(0.0);
 
   charts.reward = new Chart(ctx_reward, {
-    type: 'line',
+    type: "line",
     data: {
       labels: labels,
       datasets: [
         {
-          label: 'reward',
+          label: "reward",
           data: rewardData,
           borderWidth: 1,
-          fill: false
-        }
-      ]
+          fill: false,
+        },
+      ],
     },
     options: {
       responsive: true,
       animation: false,
       scales: {
-        x: { title: { display: true, text: 't, s' } },
-        y: { title: { display: true, text: 'R' } }
+        x: { title: { display: true, text: "t, s" } },
+        y: { title: { display: true, text: "R" } },
       },
       plugins: {
-        legend: { display: false }
-      }
-    }
+        legend: { display: false },
+      },
+    },
   });
 
-  // slider + статус
-  const slider = document.getElementById('timeSlider');
-  const status = document.getElementById('status');
+  // --- slider + статус ---
+  const slider = document.getElementById("timeSlider");
+  const status = document.getElementById("status");
   slider.max = t.length - 1;
   slider.value = 0;
 
@@ -180,64 +340,71 @@ function createCharts(data) {
     const eefStr = `EEF = (${eefi[0].toFixed(3)}, ${eefi[1].toFixed(
       3
     )}, ${eefi[2].toFixed(3)})`;
-    const distStr = disti !== null ? `|to_target| = ${disti.toFixed(3)}` : '';
+    const distStr = disti !== null ? `|to_target| = ${disti.toFixed(3)}` : "";
     const ctrlStr =
-      'ctrl[0:4] = [' +
+      "ctrl[0:4] = [" +
       ctrli
         .slice(0, 4)
         .map((v) => v.toFixed(3))
-        .join(', ') +
-      ']';
+        .join(", ") +
+      "]";
     const tauStr =
-      'tau[0:4] = [' +
+      "tau[0:4] = [" +
       qfrci
         .slice(0, 4)
         .map((v) => v.toFixed(3))
-        .join(', ') +
-      ']';
-    const rStr = Ri !== null ? `R = ${Ri.toFixed(3)}` : '';
+        .join(", ") +
+      "]";
+    const rStr = Ri !== null ? `R = ${Ri.toFixed(3)}` : "";
 
     status.textContent = [head, eefStr, distStr, ctrlStr, tauStr, rStr]
       .filter((s) => s.length > 0)
-      .join('\n');
+      .join("\n");
 
-    updateMjFrame(i);
+    requestFrame(i);
   }
 
-  slider.addEventListener('input', (e) => {
+  slider.addEventListener("input", (e) => {
     const idx = parseInt(e.target.value);
     updateStatus(idx);
   });
 
+  // стартуем с нулевого шага
   updateStatus(0);
 }
 
+// короткая строка meta вверху
 function updateMetaShort(meta) {
-  const el = document.getElementById('meta-short');
+  const el = document.getElementById("meta-short");
   if (!el) return;
   if (!meta || Object.keys(meta).length === 0) {
-    el.textContent = 'без meta';
+    el.textContent = "без meta";
     return;
   }
   const parts = [];
   if (meta.env_id) parts.push(meta.env_id);
-  if (meta.seed !== undefined) parts.push('seed=' + meta.seed);
+  if (meta.seed !== undefined) parts.push("seed=" + meta.seed);
   if (meta.algo) parts.push(meta.algo);
-  el.textContent = parts.join(' · ') || 'meta';
+  el.textContent = parts.join(" · ") || "meta";
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  const metaToggleBtn = document.getElementById('meta-toggle-btn');
+// ----------------- init -----------------
+
+document.addEventListener("DOMContentLoaded", () => {
+  const metaToggleBtn = document.getElementById("meta-toggle-btn");
   if (metaToggleBtn) {
-    metaToggleBtn.addEventListener('click', toggleMeta);
+    metaToggleBtn.addEventListener("click", toggleMeta);
   }
 
-  fetch('/data')
+  // повесим управление мышкой на canvas
+  setupCanvasControls();
+
+  fetch("/data")
     .then((resp) => resp.json())
     .then((data) => {
       if (data.error) {
         document.body.innerHTML =
-          '<h2 style="padding:16px;">Error: ' + data.error + '</h2>';
+          '<h2 style="padding:16px;">Error: ' + data.error + "</h2>";
         return;
       }
       globalData = data;
@@ -245,6 +412,6 @@ document.addEventListener('DOMContentLoaded', () => {
       updateMetaShort(data.meta || null);
     })
     .catch((err) => {
-      console.error('Error loading data:', err);
+      console.error("Error loading data:", err);
     });
 });
