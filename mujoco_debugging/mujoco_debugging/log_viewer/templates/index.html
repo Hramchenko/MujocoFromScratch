@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>MuJoCo Log Viewer</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #f3f4f6;
+      color: #111827;
+    }
+    header {
+      padding: 12px 20px;
+      background: #111827;
+      color: #f9fafb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    header span {
+      font-size: 12px;
+      opacity: 0.8;
+    }
+    main {
+      padding: 16px 20px 32px 20px;
+    }
+    #layout {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    #left-column {
+      flex: 2 1 520px;
+      min-width: 0;
+    }
+    #right-column {
+      flex: 1 1 320px;
+      min-width: 0;
+    }
+    .card {
+      background: #ffffff;
+      padding: 12px 14px;
+      border-radius: 10px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+      margin-bottom: 12px;
+    }
+    .card h3 {
+      margin: 0 0 8px 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: #111827;
+    }
+    .meta-toggle {
+      cursor: pointer;
+      font-size: 12px;
+      color: #2563eb;
+      border: none;
+      background: none;
+      padding: 0;
+    }
+    #meta-box {
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      background: #f9fafb;
+      padding: 8px;
+      border-radius: 6px;
+      max-height: 200px;
+      overflow-y: auto;
+      font-size: 11px;
+      margin-top: 8px;
+      display: none;
+    }
+    canvas.chart-canvas {
+      width: 100% !important;
+      height: 260px !important;
+    }
+    #mj_canvas {
+      width: 100%;
+      max-width: 600px;
+      border-radius: 10px;
+      background: #020617;
+      display: block;
+      margin-top: 4px;
+    }
+    #timeSlider {
+      width: 100%;
+    }
+    #status {
+      margin-top: 6px;
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      white-space: pre-wrap;
+      color: #374151;
+    }
+    .row-inline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: #e5e7eb;
+      color: #4b5563;
+    }
+    @media (max-width: 900px) {
+      #layout {
+        flex-direction: column;
+      }
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>MuJoCo Log Viewer</h1>
+      <span>Flask · Canvas · 3D</span>
+    </div>
+    <div class="pill" id="meta-short"></div>
+  </header>
+
+  <main>
+    <div id="layout">
+      <div id="left-column">
+        <div class="card">
+          <div class="row-inline">
+            <h3>Meta</h3>
+            <button class="meta-toggle" id="meta-toggle-btn">показать / скрыть</button>
+          </div>
+          <div id="meta-box">{{ meta_json }}</div>
+        </div>
+
+        <div class="card">
+          <h3>EEF и расстояние до цели</h3>
+          <canvas id="canvas_eef" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="card">
+          <h3>Действия (ctrl) и моменты (τ)</h3>
+          <canvas id="canvas_ctrl" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="card">
+          <h3>Reward</h3>
+          <canvas id="canvas_reward" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="card">
+          <h3>Таймстеп</h3>
+          <input id="timeSlider" type="range" min="0" max="0" value="0" step="1">
+          <div id="status"></div>
+        </div>
+      </div>
+
+      <div id="right-column">
+        <div class="card">
+          <div class="row-inline">
+            <h3>MuJoCo 3D вид</h3>
+            <span style="font-size:11px;color:#6b7280;">кадр рендерится на сервере</span>
+          </div>
+          <canvas id="mj_canvas" width="512" height="384"></canvas>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

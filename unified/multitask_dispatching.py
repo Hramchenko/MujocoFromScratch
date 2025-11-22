@@ -218,7 +218,10 @@ class MultiTaskDispatchEnv(gym.Env):
         b = self._bases[idx]
         if b is None:
             raise AttributeError("Selected task does not expose `.base` for viewer")
-        return b                
+        return b   
+
+    def get_debug_snapshot(self):
+        return self._active.get_debug_snapshot()             
 
 def make_multitask_dispatch_env_builder(_build_base):
     def make_multitask_dispatch_env(args, train_mode):

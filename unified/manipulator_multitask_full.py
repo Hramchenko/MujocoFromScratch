@@ -562,8 +562,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         База: активный вариант (мгновенные ve/vo + статический режим + двусторонность).
         Дополнительно: усилие схвата g_eff (учитывает world_support и прижим вниз).
         """
-        # EMA — только для логов/награды, не для жёсткого гейтинга
-        self._ema_world_support = (1 - self._ema_beta) * self._ema_world_support + self._ema_beta * float(ws_now)
 
         # мгновенные скорости
         ve, vo, _ = self._instant_velocities()
@@ -645,7 +643,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # после восстановления обновим некоторые лэчи
         self._kin_hist.clear()
         self._ema_follow = 0.0
-        self._ema_world_support = 0.0
         self._grasp_hold_streak = 0
         self._grasp_ever = False
         self._grip_phi_last = 0.0
@@ -688,7 +685,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Reliable grasp buffers
         self._kin_hist.clear()
         self._ema_follow = 0.0
-        self._ema_world_support = 0.0
         self._grasp_hold_streak = 0
         self._grasp_ever = False
         self._grip_phi_last = 0.0

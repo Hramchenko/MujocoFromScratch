@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+
+[project]
+name = "mujoco_debugging"
+version = "2025.11.22.1"
+dependencies = [
+
+]
+
+

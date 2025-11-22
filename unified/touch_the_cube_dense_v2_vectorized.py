@@ -427,6 +427,38 @@ class TouchCubeHER_Shaped(gym.Env):
 
     def get_curriculum_stage(self):
         return self.stage
+    
+    def _ensure_ids(self):
+        if not hasattr(self, "_eef_site_id"):
+            self._eef_site_id = mujoco.mj_name2id(self.base.model, mujoco.mjtObj.mjOBJ_SITE, "ee_center_site")  # поменяйте имя
+
+    # Возвращает словарь numpy-массивов/чисел для логгинга.
+    def get_debug_snapshot(self):
+        
+        self._ensure_ids()
+        m, d = self.base.model, self.base.data
+
+        snap = {
+            "t": float(d.time),
+            "qpos": d.qpos.copy(),                       # (nq,)
+            "qvel": d.qvel.copy(),                       # (nv,)
+            "ctrl": d.ctrl.copy(),                       # (nu,)
+            "qfrc_actuator": d.qfrc_actuator.copy(),     # (nv,) крутящие моменты/силы в DOF от актуаторов
+            "actuator_force": d.actuator_force.copy(),   # (nu,) сила/момент в каждом актуаторе
+            "qfrc_constraint": d.qfrc_constraint.copy(), # (nv,) контакты/ограничения
+            "cfrc_ext": d.cfrc_ext.copy().reshape(m.nbody, 6),  # (nbody, 6) внешн. сила/момент на каждом теле (мировые координаты)
+            "eef_xyz": d.site_xpos[self._eef_site_id].copy(),   # (3,)
+        }
+        # Если цель храните в среде:
+        if hasattr(self, "target_xyz"):
+            snap["target_xyz"] = np.array(self.target_xyz, dtype=float)
+            snap["to_target"] = snap["target_xyz"] - snap["eef_xyz"]
+        # (опционально) последняя награда/компоненты
+        if hasattr(self, "last_reward"):
+            snap["reward"] = float(self.last_reward)
+
+        return snap
+
 
 def build_base(args) -> TouchCube3DOF:
     cube_push_penalty_params=dict(w_push_pen_contact=args.w_push_contact, w_push_pen_disp=args.w_push_disp, w_push_pen_vel=args.w_push_vel)
