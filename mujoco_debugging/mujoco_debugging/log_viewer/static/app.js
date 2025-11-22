@@ -116,13 +116,13 @@ function setupCanvasControls() {
   let lastY = 0;
   let dragButton = 0;
 
-  // запрещаем стандартное контекстное меню на canvas
+  // отключаем контекстное меню на ПКМ
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
   canvas.addEventListener("mousedown", (e) => {
     e.preventDefault();
     isDragging = true;
-    dragButton = e.button; // 0 - лев, 1 - сред, 2 - прав
+    dragButton = e.button; // 0 - ЛКМ, 1 - колесо, 2 - ПКМ
     lastX = e.clientX;
     lastY = e.clientY;
   });
@@ -146,20 +146,41 @@ function setupCanvasControls() {
     const slider = document.getElementById("timeSlider");
     const idx = slider ? parseInt(slider.value) : 0;
 
-    // ЛКМ — вращение вокруг сцены
+    // --- ЛКМ: вращение ---
     if (dragButton === 0) {
       const rotateSpeed = 0.3; // градусов на пиксель
       camera.azimuth -= dx * rotateSpeed;
       camera.elevation -= dy * rotateSpeed;
 
-      // ограничим наклон, чтобы не переворачивалось
+      // не даём камере перевернуться
       if (camera.elevation > 89) camera.elevation = 89;
       if (camera.elevation < -89) camera.elevation = -89;
 
       requestFrame(idx);
     }
 
-    // при желании можно добавить правую кнопку для панорамирования
+    // --- ПКМ: панорамирование (сдвиг сцены) ---
+    if (dragButton === 2) {
+      // скорость панорамирования: масштабируем от расстояния
+      const panSpeed = camera.distance * 0.002;
+
+      // азимут в радианах
+      const azRad = (camera.azimuth * Math.PI) / 180.0;
+
+      // вектор "вправо" в горизонтальной плоскости (XY)
+      const rightX = Math.sin(azRad);
+      const rightY = -Math.cos(azRad);
+
+      // горизонтальный сдвиг: двигаем lookat вдоль right-вектора
+      // знак подобран так, чтобы сцена двигалась примерно в сторону мыши
+      camera.lookat.x += -dx * panSpeed * rightX;
+      camera.lookat.y += -dx * panSpeed * rightY;
+
+      // вертикальный сдвиг: по мировому Z
+      camera.lookat.z -= dy * panSpeed;
+
+      requestFrame(idx);
+    }
   });
 
   // колесо мыши — зум
@@ -169,7 +190,6 @@ function setupCanvasControls() {
       if (!camera) return;
       e.preventDefault();
 
-      // deltaY > 0 — вниз (отдаляем), <0 — вверх (приближаем)
       const zoomFactor = Math.exp(e.deltaY * 0.0015);
       camera.distance *= zoomFactor;
 
