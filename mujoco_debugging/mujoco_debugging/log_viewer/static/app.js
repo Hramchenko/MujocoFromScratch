@@ -186,6 +186,21 @@ function setupCanvasControls() {
   );
 }
 
+// форматируем подписи времени по оси X
+function makeTimeTicksFormatter(tArray) {
+  return function (value, index) {
+    const v = tArray[index];
+    if (typeof v === "number") {
+      return v.toFixed(2); // например, 0.02, 1.53, 4.97
+    }
+    const num = Number(v);
+    if (!Number.isNaN(num)) {
+      return num.toFixed(2);
+    }
+    return v;
+  };
+}
+
 // ----------------- построение графиков -----------------
 
 function createCharts(data) {
@@ -195,6 +210,11 @@ function createCharts(data) {
   const ctrl = data.ctrl;
   const qfrc = data.qfrc;
   const reward = data.reward;
+  const default_aspect_ratio = 7;
+
+
+
+  const timeTicksFormatter = makeTimeTicksFormatter(t);  
 
   // инициализируем камеру до первого кадра
   initCamera(data.camera || null);
@@ -231,17 +251,34 @@ function createCharts(data) {
       labels: labels,
       datasets: eefDatasets,
     },
-    options: {
-      responsive: true,
-      animation: false,
-      scales: {
-        x: { title: { display: true, text: "t, s" } },
-        y: { title: { display: true, text: "EEF / dist" } },
-      },
-      plugins: {
-        legend: { display: true, position: "bottom" },
+  options: {
+    responsive: true,
+    animation: false,
+    aspectRatio: default_aspect_ratio,
+    elements: {
+      point: {
+        radius: 0, // убираем точки, только линии
       },
     },
+    scales: {
+      x: {
+        title: { display: true, text: "t, s" },
+        ticks: {
+          autoSkip: true,
+          maxTicksLimit: 8,      // максимум ~8 подписей
+          maxRotation: 0,
+          minRotation: 0,
+          callback: timeTicksFormatter,
+        },
+      },
+      y: {
+        title: { display: true, text: "EEF / dist" },
+      },
+    },
+    plugins: {
+      legend: { display: true, position: "bottom" },
+    },
+  },
   });
 
   // --- ctrl + tau ---
@@ -274,17 +311,35 @@ function createCharts(data) {
       labels: labels,
       datasets: ctrlDatasets,
     },
-    options: {
-      responsive: true,
-      animation: false,
-      scales: {
-        x: { title: { display: true, text: "t, s" } },
-        y: { title: { display: true, text: "ctrl / tau" } },
-      },
-      plugins: {
-        legend: { display: true, position: "bottom" },
+  options: {
+    responsive: true,
+    animation: false,
+    aspectRatio: default_aspect_ratio,
+    elements: {
+      point: {
+        radius: 0,
       },
     },
+    scales: {
+      x: {
+        title: { display: true, text: "t, s" },
+        ticks: {
+          autoSkip: true,
+          maxTicksLimit: 8,
+          maxRotation: 0,
+          minRotation: 0,
+          callback: timeTicksFormatter,
+        },
+      },
+      y: {
+        title: { display: true, text: "ctrl / tau" },
+      },
+    },
+    plugins: {
+      legend: { display: true, position: "bottom" },
+    },
+  },
+
   });
 
   // --- reward ---
@@ -306,17 +361,35 @@ function createCharts(data) {
         },
       ],
     },
-    options: {
-      responsive: true,
-      animation: false,
-      scales: {
-        x: { title: { display: true, text: "t, s" } },
-        y: { title: { display: true, text: "R" } },
-      },
-      plugins: {
-        legend: { display: false },
+  options: {
+    responsive: true,
+    animation: false,
+    aspectRatio: default_aspect_ratio,
+    elements: {
+      point: {
+        radius: 0,
       },
     },
+    scales: {
+      x: {
+        title: { display: true, text: "t, s" },
+        ticks: {
+          autoSkip: true,
+          maxTicksLimit: 8,
+          maxRotation: 0,
+          minRotation: 0,
+          callback: timeTicksFormatter,
+        },
+      },
+      y: {
+        title: { display: true, text: "R" },
+      },
+    },
+    plugins: {
+      legend: { display: false },
+    },
+  },
+
   });
 
   // --- slider + статус ---
