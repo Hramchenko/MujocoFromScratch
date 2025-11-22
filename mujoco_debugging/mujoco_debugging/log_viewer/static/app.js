@@ -236,6 +236,7 @@ function createCharts(data) {
   const default_aspect_ratio = 7;
 
   const rewardComponents = data.reward_components || {};
+  const rewardComponentNames = Object.keys(rewardComponents);
 
   const timeTicksFormatter = makeTimeTicksFormatter(t);  
 
@@ -481,6 +482,13 @@ function createCharts(data) {
         elements: {
           point: { radius: 0 },
         },
+
+        // как ведёт себя интеракция
+        interaction: {
+          mode: "index",   // собираем все серии под одним x
+          intersect: false,
+        },
+
         scales: {
           x: {
             title: { display: true, text: "t, s" },
@@ -496,10 +504,41 @@ function createCharts(data) {
             title: { display: true, text: "reward components" },
           },
         },
+
         plugins: {
           legend: { display: true, position: "bottom" },
+
+          // ----- НОВОЕ: кастомные tooltips -----
+          tooltip: {
+            // тоже говорим работать по всем сериям в этом x
+            mode: "index",
+            intersect: false,
+
+            callbacks: {
+              // заголовок тултипа: время t
+              title: (items) => {
+                if (!items.length) return "";
+                const idx = items[0].dataIndex;
+                const tVal = t[idx]; // массив t есть в замыкании createCharts
+                if (typeof tVal === "number") {
+                  return "t = " + tVal.toFixed(3) + " s";
+                }
+                const num = Number(tVal);
+                return "t = " + (Number.isNaN(num) ? tVal : num.toFixed(3)) + " s";
+              },
+
+              // строка на каждую компоненту
+              label: (item) => {
+                const label = item.dataset.label || "";
+                const val = item.parsed.y; // текущее значение компоненты
+                if (val === null || typeof val === "undefined") return label;
+                return `${label}: ${val.toFixed(4)}`;
+              },
+            },
+          },
         },
       },
+
     });
   } else if (rcToggles) {
     // на всякий случай, если нет компонент — пишем заглушку
@@ -545,7 +584,19 @@ function createCharts(data) {
       "]";
     const rStr = Ri !== null ? `R = ${Ri.toFixed(3)}` : "";
 
-    status.textContent = [head, eefStr, distStr, ctrlStr, tauStr, rStr]
+    const rcLines = [];
+    for (const name of rewardComponentNames) {
+      const arr = rewardComponents[name];
+      if (!arr || arr.length <= i) continue;
+      const v = arr[i];
+      rcLines.push(`  ${name} = ${v.toFixed(4)}`);
+    }
+    const rcStr =
+      rcLines.length > 0
+        ? "R components:\n" + rcLines.join("\n")
+        : "";
+
+    status.textContent = [head, eefStr, distStr, ctrlStr, tauStr, rStr, rcStr]
       .filter((s) => s.length > 0)
       .join("\n");
 
