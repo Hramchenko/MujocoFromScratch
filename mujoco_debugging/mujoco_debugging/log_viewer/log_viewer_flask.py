@@ -72,9 +72,12 @@ def frame_api():
     Z = current_app.config.get("TRAJ")
     model = current_app.config.get("MJ_MODEL")
     data = current_app.config.get("MJ_DATA")
-    renderer = current_app.config.get("MJ_RENDERER")
+    
+    width = current_app.config.get("MJ_WIDTH", 640)
+    height = current_app.config.get("MJ_HEIGHT", 480)
 
-    if Z is None or model is None or data is None or renderer is None:
+
+    if Z is None or model is None or data is None:
         return jsonify({"error": "рендерер не инициализирован"}), 500
 
     qpos = np.asarray(Z["qpos"], dtype=float)
@@ -96,6 +99,7 @@ def frame_api():
     mujoco.mj_forward(model, data)
 
     # Рендер
+    renderer = mujoco.Renderer(model, width=width, height=height)
     renderer.update_scene(data)
     img = renderer.render()  # np.array(h, w, 3) uint8
 
@@ -125,13 +129,13 @@ def main():
 
     model = mujoco.MjModel.from_xml_path(args.xml)
     data = mujoco.MjData(model)
-    renderer = mujoco.Renderer(model, width=args.width, height=args.height)
+    #renderer = mujoco.Renderer(model, width=args.width, height=args.height)
 
     app.config["MJ_MODEL"] = model
     app.config["MJ_DATA"] = data
-    app.config["MJ_RENDERER"] = renderer
+    #app.config["MJ_RENDERER"] = renderer
 
-    app.run(host=args.host, port=args.port, debug=args.debug)
+    app.run(host=args.host, port=args.port, threaded=False, debug=args.debug)
 
 
 if __name__ == "__main__":
