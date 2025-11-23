@@ -40,7 +40,9 @@ class PBRS:
         elbow — мягкое требование держать «локоть» выше порога (геометрическая безопасность/кинетика).
         """
         errvec = (cube_pos - eef).astype(np.float32)
-        dist = np.minimum(np.linalg.norm(errvec, axis=1), self.dist_cap)[:, None]
+        dist_raw = np.linalg.norm(errvec, axis=1)
+        #dist = np.minimum(dist_raw, self.dist_cap)[:, None]
+        dist = 1 - np.tanh(dist_raw/self.dist_cap)[:, None]
         if dist.shape[0] != errvec.shape[0]:
             print("zzz", errvec.shape, dist.shape)
             raise Exception()

@@ -460,7 +460,7 @@ class TouchCubeHER_Shaped(gym.Env):
             for k in self.last_reward_components:
                 snap[f"reward_component/{k}"] = float(self.last_reward_components[k])
         reward_function_params = deepcopy(self.last_reward_params)
-        return snap, reward_function_params
+        return snap, reward_function_params, deepcopy(self.last_step_info)
 
 
 def build_base(args) -> TouchCube3DOF:

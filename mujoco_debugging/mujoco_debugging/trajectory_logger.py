@@ -53,6 +53,7 @@ class TrajectoryLoggerCallback(BaseCallback):
         n = self.training_env.num_envs
         self._buffers = [[] for _ in range(n)]
         self._param_buffers = [[] for _ in range(n)]
+        self._last_step_info = [None for _ in range(n)]
         self._ep_id = [0] * n
 
     def _stack_and_save(self, env_idx):
@@ -68,11 +69,15 @@ class TrajectoryLoggerCallback(BaseCallback):
                 ep[k] = np.stack([s[k] for s in snaps], axis=0)
             else:
                 ep[k] = np.array([s[k] for s in snaps])
+        last_step_info = self._last_step_info[env_idx]
         meta = {
             "env_idx": env_idx,
             "episode_id": self._ep_id[env_idx],
             "T": len(snaps),
+            "last_step_info": last_step_info
         }
+        if not (last_step_info["term"] or last_step_info["trunc"]):
+            raise Exception()
         bname = f"{self.save_dir}/env{env_idx:02d}_ep{self._ep_id[env_idx]:05d}"
         fname = f"{bname}.npz"
         np.savez_compressed(fname, **ep, __meta__=json.dumps(meta))
@@ -94,7 +99,8 @@ class TrajectoryLoggerCallback(BaseCallback):
         step_idx = int(self.num_timesteps)
 
         for i, full_snap in enumerate(full_snaps):
-            snap, rew_params = full_snap
+            snap, rew_params, info = full_snap
+            self._last_step_info[i] = info
             if step_idx % self.store_every == 0:
                 self._buffers[i].append(snap)
                 self._param_buffers[i].append(rew_params)
