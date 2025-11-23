@@ -2,6 +2,7 @@
 from pathlib import Path
 import os, json, numpy as np
 from stable_baselines3.common.callbacks import BaseCallback
+import pickle
 
 """
     # Добавь эти методы в env
@@ -51,6 +52,7 @@ class TrajectoryLoggerCallback(BaseCallback):
     def _on_training_start(self) -> None:
         n = self.training_env.num_envs
         self._buffers = [[] for _ in range(n)]
+        self._param_buffers = [[] for _ in range(n)]
         self._ep_id = [0] * n
 
     def _stack_and_save(self, env_idx):
@@ -71,20 +73,31 @@ class TrajectoryLoggerCallback(BaseCallback):
             "episode_id": self._ep_id[env_idx],
             "T": len(snaps),
         }
-        fname = self.save_dir / f"env{env_idx:02d}_ep{self._ep_id[env_idx]:05d}.npz"
+        bname = f"{self.save_dir}/env{env_idx:02d}_ep{self._ep_id[env_idx]:05d}"
+        fname = f"{bname}.npz"
         np.savez_compressed(fname, **ep, __meta__=json.dumps(meta))
         self._buffers[env_idx].clear()
+
+        param_snaps = self._param_buffers[env_idx]
+        fname = f"{bname}_rew_params.pkl"
+        with open(fname, "wb") as f:
+            pickle.dump(param_snaps, f)
+        self._param_buffers[env_idx].clear()
+        
         self._ep_id[env_idx] += 1
+
 
     def _on_step(self) -> bool:
         # Получаем снимки с каждого воркера
-        snaps = self.training_env.env_method("get_debug_snapshot")
+        full_snaps = self.training_env.env_method("get_debug_snapshot")
         dones = self.locals["dones"]  # np.ndarray shape (n_envs,)
         step_idx = int(self.num_timesteps)
 
-        for i, snap in enumerate(snaps):
+        for i, full_snap in enumerate(full_snaps):
+            snap, rew_params = full_snap
             if step_idx % self.store_every == 0:
                 self._buffers[i].append(snap)
+                self._param_buffers[i].append(rew_params)
             if dones[i]:
                 self._stack_and_save(i)
         return True

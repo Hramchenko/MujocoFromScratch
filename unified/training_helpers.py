@@ -30,6 +30,7 @@ from penalties import PBRS
 import os
 
 import json
+import pickle
 
 def restore_curriculum_stage(ckpt_path, venv):
     curriculum = load_curriculum_stage(ckpt_path)
@@ -334,7 +335,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     callback_list.append(eval_cb)
 
     from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
-    trajectory_logger = TrajectoryLoggerCallback(os.path.join(args.ckpt_dir, "logs/traj"))            
+    trajectory_logger = TrajectoryLoggerCallback(os.path.join(args.ckpt_dir, "logs/traj"), store_every=100)            
     callback_list.append(trajectory_logger)
 
     # log_interval — для off-policy: "эпизодов между логами" (реже печатать таблицу).
@@ -344,6 +345,19 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
                 log_interval=args.log_interval)
     save_training(os.path.join(args.ckpt_dir, "last"))
 
+
+
+def replay_step(args, env_builder, vec_monitor_keywords=None):
+    if args.replay_step == -1:
+        raise Exception()
+    eval_env = make_vec_env_train(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=False, dummy_env=True)
+    with open(args.replay_trajectory, "rb") as f:
+        trajectory = pickle.load(f)
+    rec = trajectory[args.replay_step]
+    reward, components = eval_env.envs[0].compute_reward(rec["achieved"], rec["desired"], rec["info"], need_components=True)    
+    print(f"Total: {reward}")
+    for k in components:
+        print(f"{k}: {components[k]}")
 
 
 
@@ -515,6 +529,9 @@ def build_argparser():
     p.add_argument("--lambda-limit", type=float, default=1e-3)
     p.add_argument("--limit-width", type=float, default=0.15)
     p.add_argument("--time-penalty-scale", type=float, default=1.0)
+
+    p.add_argument("--replay_trajectory", type=str, default="")
+    p.add_argument("--replay_step", type=int, default=-1)
 
     return p
 

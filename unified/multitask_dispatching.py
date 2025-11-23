@@ -137,11 +137,11 @@ class MultiTaskDispatchEnv(gym.Env):
             f(*args, **kwargs)
 
     # HER батчевый роутинг
-    def compute_reward(self, achieved: np.ndarray, desired: np.ndarray, infos: list[dict]) -> np.ndarray:
+    def compute_reward(self, achieved: np.ndarray, desired: np.ndarray, infos: list[dict], **kwargs) -> np.ndarray:
         tasks = [i.get("task") for i in infos]
         if all(t == tasks[0] for t in tasks):
             idx = self.task_names.index(tasks[0]) if tasks[0] in self.task_names else self._active_idx
-            return self.tasks[idx].compute_reward(achieved, desired, infos)
+            return self.tasks[idx].compute_reward(achieved, desired, infos, **kwargs)
         rewards = np.zeros(len(infos), dtype=np.float32)
         for idx, name in enumerate(self.task_names):
             mask = np.array([t == name for t in tasks], dtype=bool)

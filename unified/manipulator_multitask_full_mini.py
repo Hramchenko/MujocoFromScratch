@@ -1120,6 +1120,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
         self.last_reward, self.last_reward_components = self.compute_reward(self._eef()[None, ...], self._cube()[None, ...], [info_reward], need_components=True)
+        self.last_reward_params = dict(achieved=self._eef()[None, ...], desired=self._cube()[None, ...], info=[info_reward])
         reward_core = self.last_reward.item()
 
         self._grip_phi_last = float(grip_phi)
@@ -1312,8 +1313,10 @@ def main():
     #cmd_string = """ --ckpt-dir ./checkpoints/experiment_6/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
 
 
-    cmd_string = """ --ckpt-dir ./checkpoints/experiment_37/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
-    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_30_cont2/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 4 --tasks lift  --save-every 30000 --eval-freq 1000 --learning-starts 5000 --resume --ckpt-path checkpoints/experiment_30/0120000"""
+    #cmd_string = """ --ckpt-dir ./checkpoints/experiment_37/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000"""
+    cmd_string = """ --ckpt-dir ./checkpoints/experiment_37/ --n-envs 8 --env-type subproc --normalize --train-steps 600000 --curr-boundaries 150000,350000 --ignore-base-termination --w-dist 4.0 --w-top 1.6 --elbow-margin 0.06 --dist-cap 0.10 --action-smooth 0.85 --action-scale-mul 0.95 --ent-coef auto_0.05 --target-entropy -3.5 --pv-enabled --pv-every 5000 --pv-episodes 3 --pv-slowdown 3 --pv-stage 3 --tasks lift  --save-every 30000 --eval-freq 1000 --replay_trajectory "checkpoints/experiment_37/logs/traj/env07_ep00006_rew_params.pkl" --replay_step 7"""   
+
+
 
     args = build_argparser_multitask().parse_args(shlex.split(cmd_string))
 
@@ -1327,6 +1330,10 @@ def main():
     if args.curriculum_start >= 0:
         for k in curriculum_stage:
             curriculum_stage[k] = args.curriculum_start
+
+    if args.replay_trajectory != "":
+        replay_step(args, env_builder, vec_monitor_keywords=("is_success_stage", "distance", "task"))
+        return        
 
     if args.train_steps > 0:
         curriculum = TaskRoutedCallback({
