@@ -335,7 +335,7 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     callback_list.append(eval_cb)
 
     from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
-    trajectory_logger = TrajectoryLoggerCallback(os.path.join(args.ckpt_dir, "logs/traj"), store_every=100)            
+    trajectory_logger = TrajectoryLoggerCallback(os.path.join(args.ckpt_dir, "logs/traj"), store_every=2*60)            
     callback_list.append(trajectory_logger)
 
     # log_interval — для off-policy: "эпизодов между логами" (реже печатать таблицу).

@@ -41,6 +41,7 @@ import pickle
 
 """
 
+from datetime import datetime
 
 class TrajectoryLoggerCallback(BaseCallback):
     def __init__(self, save_dir="logs/traj", store_every=1):
@@ -48,15 +49,30 @@ class TrajectoryLoggerCallback(BaseCallback):
         self.save_dir = Path(save_dir)
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self.store_every = int(store_every)
+        self._saving_time = None
 
     def _on_training_start(self) -> None:
         n = self.training_env.num_envs
         self._buffers = [[] for _ in range(n)]
         self._param_buffers = [[] for _ in range(n)]
         self._last_step_info = [None for _ in range(n)]
+        if self._saving_time is None:
+            now = datetime.now()
+            self._saving_time = [now for _ in range(n)]
         self._ep_id = [0] * n
 
+    
+    def _stack_and_save_fin(self, env_idx):
+        self._ep_id[env_idx] += 1
+        self._buffers[env_idx].clear()
+        self._param_buffers[env_idx].clear()
+        
+    
     def _stack_and_save(self, env_idx):
+        time_delta = (datetime.now() - self._saving_time[env_idx]).seconds
+        if time_delta < self.store_every:
+            self._stack_and_save_fin(env_idx)
+            return
         snaps = self._buffers[env_idx]
         if not snaps:
             return
@@ -81,16 +97,14 @@ class TrajectoryLoggerCallback(BaseCallback):
         bname = f"{self.save_dir}/env{env_idx:02d}_ep{self._ep_id[env_idx]:05d}"
         fname = f"{bname}.npz"
         np.savez_compressed(fname, **ep, __meta__=json.dumps(meta))
-        self._buffers[env_idx].clear()
 
         param_snaps = self._param_buffers[env_idx]
         fname = f"{bname}_rew_params.pkl"
         with open(fname, "wb") as f:
             pickle.dump(param_snaps, f)
-        self._param_buffers[env_idx].clear()
         
-        self._ep_id[env_idx] += 1
-
+        self._stack_and_save_fin(env_idx)
+        self._saving_time[env_idx] = datetime.now()
 
     def _on_step(self) -> bool:
         # Получаем снимки с каждого воркера
@@ -101,7 +115,7 @@ class TrajectoryLoggerCallback(BaseCallback):
         for i, full_snap in enumerate(full_snaps):
             snap, rew_params, info = full_snap
             self._last_step_info[i] = info
-            if step_idx % self.store_every == 0:
+            if True: #step_idx % self.store_every == 0:
                 self._buffers[i].append(snap)
                 self._param_buffers[i].append(rew_params)
             if dones[i]:
