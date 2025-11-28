@@ -1,5 +1,11 @@
 import numpy as np
 
+def soft_clamp(x, min_val, max_val, sharpness=1.0):
+    # sharpness > 1 => жестче похоже на clip
+    mid = 0.5 * (min_val + max_val)
+    half = 0.5 * (max_val - min_val)
+    return mid + half * np.tanh((x - mid) * sharpness / half)
+
 
 class PBRS:
 
@@ -41,8 +47,21 @@ class PBRS:
         """
         errvec = (cube_pos - eef).astype(np.float32)
         dist_raw = np.linalg.norm(errvec, axis=1)
+        
+        k = 3.5  # стартовое значение
+        phi = 1.0 - np.tanh(k * dist_raw)
+        return phi        
+        
+        
+        
+        
         #dist = np.minimum(dist_raw, self.dist_cap)[:, None]
-        dist = 1 - np.tanh(dist_raw/self.dist_cap)[:, None]
+        #dist = np.tanh(0.1*dist_raw)[:, None]
+        dist_cap = 3 #self.dist_cap
+        dist = soft_clamp(dist_raw, 0, dist_cap, sharpness=5)[:, None]
+        
+
+         
         if dist.shape[0] != errvec.shape[0]:
             print("zzz", errvec.shape, dist.shape)
             raise Exception()
@@ -50,7 +69,10 @@ class PBRS:
         if top.shape[0] != errvec.shape[0]:
             raise Exception()
         elbow = np.maximum(0.0, self.elbow_margin - elbow_z)
+        
         result = -(self.w_dist*dist + self.w_top*top + self.w_elbow*elbow)
+        
+        
         if (result.shape[0] != errvec.shape[0]) or (result.shape[1] != 1):
             print("rrr", result.shape)
             print("TTT", (self.w_dist*dist).shape, (self.w_top*top).shape, (self.w_elbow*elbow).shape)
