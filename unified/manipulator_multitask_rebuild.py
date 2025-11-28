@@ -925,7 +925,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if min_reward < -1000:
             print(f"min reward: {min_reward}")
         if need_components:
-            comps = {"total": total, "phase_reward": phase_reward, "shaped": shaped, "action": action, "other": other, "time_penalty": time_penalty, "_best_phase_reached": best_phase_reached} | phi_components
+            comps = {"total": total, "phase_reward": phase_reward, "shaped": shaped, "action": action, "other": other, "time_penalty": time_penalty, "_best_phase_reached": best_phase_reached, "_d_abs": d_abs} | phi_components
             return total, comps, best_phase_reached
         return total
 
