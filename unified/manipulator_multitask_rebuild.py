@@ -706,6 +706,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         else:
             far_steps = _P(0)
             close_steps = _P(0)
+        if on_reset:
+            best_phase_reached = 0
+        else:
+            best_phase_reached = self._prev_params["best_phase_reached"][0]
         params = dict(
             eef=eef, 
             elbow_z=_P(self._elbow_z()),
@@ -716,7 +720,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             wshare = _P(self.world_support_share_penalty_obj.step()),
             far_steps = far_steps,
             close_steps = close_steps,
-            best_phase_reached = _P(0),
+            best_phase_reached = _P(best_phase_reached),
             __dist = dist          
             )
         return params               
@@ -820,11 +824,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         d_abs = np.linalg.norm(eef - desired, axis=-1)
         phi_dist = self.phi_dist(d_abs)
         near_mask = (d_abs < self.d_close).astype(np.float32)
-        phi_dist = phi_dist * (1.0 - 0.30 * near_mask)  # ~80% глушим, чтобы не тянуло «в лоб»  
+        w_dist = 0.1
+        phi_dist = w_dist*phi_dist* (1.0 - 0.30 * near_mask)  # ~80% глушим, чтобы не тянуло «в лоб»  
 
-        other_phi = F["other_phi" + suffix][:, 0]
+        phi_other = F["other_phi" + suffix][:, 0]
 
-        phi = 0.1*phi_dist + other_phi
+        phi = phi_dist + phi_other
+        if need_components:
+            return phi, {"_phi": phi, "_phi_dist": phi_dist, "_phi_other": phi_other}
         return phi
 
 
@@ -864,7 +871,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
         alpha = 0.1  # вес PBRS
-        phi = self.calc_phi(desired, F, "_prev")
+        phi, phi_components = self.calc_phi(desired, F, "_prev", need_components=True)
         phi_next = self.calc_phi(desired, F, "")
         shaped = alpha * (gamma * phi_next - phi)
 
@@ -918,7 +925,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if min_reward < -1000:
             print(f"min reward: {min_reward}")
         if need_components:
-            comps = {"total": total, "phase_reward": phase_reward, "shaped": shaped, "action": action, "other": other, "time_penalty": time_penalty}
+            comps = {"total": total, "phase_reward": phase_reward, "shaped": shaped, "action": action, "other": other, "time_penalty": time_penalty, "_best_phase_reached": best_phase_reached} | phi_components
             return total, comps, best_phase_reached
         return total
 
