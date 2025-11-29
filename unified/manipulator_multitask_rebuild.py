@@ -844,7 +844,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         F = make_dict_of_arrays(
             info_list,
             ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
-             "action_penalty", "other_penalty", 
+             "action_penalty", "floor_penalty", "push_penalty",
              "other_phi", "other_phi_prev", 
              "grip_phi", "grip_phi_prev",
              "cube_z", "cube_z_prev", "z_target",
@@ -909,23 +909,23 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
-
-
-        other = 0*F["other_penalty"][:, 0]
+        push_penalty = 0*F["push_penalty"][:, 0]
+        floor_penalty = 0*F["floor_penalty"][:, 0]
+        #other = F["other_penalty"][:, 0]
         action = 0*F["action_penalty"][:, 0]
 
-        time_penalty     = 0.002
+        time_penalty     = -0.002
 
     
 
-        total = shaped + phase_reward + action + other - time_penalty
+        total = shaped + phase_reward + action + floor_penalty + push_penalty + time_penalty
         total = total.astype(np.float32)
         
         min_reward = total.min()
         if min_reward < -1000:
             print(f"min reward: {min_reward}")
         if need_components:
-            comps = {"total": total, "phase_reward": phase_reward, "shaped": shaped, "action": action, "other": other, "time_penalty": time_penalty, "_best_phase_reached": best_phase_reached, "_d_abs": d_abs} | phi_components
+            comps = {"total": total, "phase_reward": phase_reward, "shaped": shaped, "action": action, "time_penalty": time_penalty, "push": push_penalty, "floor_penalty": floor_penalty,  "_best_phase_reached": best_phase_reached, "_d_abs": d_abs} | phi_components
             return total, comps, best_phase_reached
         return total
 
@@ -1023,7 +1023,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # prepare info for batched compute_reward
         action_penalty = self._compose_action_penalty(a, info_base)
-        other_penalty =  - (push_pen + floor_pen + time_pen)
+        #other_penalty =  - (push_pen + floor_pen)
         
         info_reward = _p | self.params_to_prev(self._prev_params) | {
             "eef_target": eef_target.copy(),
@@ -1032,7 +1032,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             # "eef": eef.copy(),
             # "elbow_z": np.array([elbow_z], dtype=np.float32),
             "action_penalty": np.array([action_penalty], dtype=np.float32), 
-            "other_penalty": np.array([other_penalty], dtype=np.float32),
+            #"other_penalty": np.array([other_penalty], dtype=np.float32),
+            "floor_penalty": np.array([-floor_pen], dtype=np.float32),
+            "push_penalty": np.array([-push_pen], dtype=np.float32),
             # "cube_z": np.array([cube_z], dtype=np.float32),
             # "cube_z_prev": np.array([self._cube_z_prev], dtype=np.float32),
             "z_target": np.array([float(self._z_target)], dtype=np.float32),
