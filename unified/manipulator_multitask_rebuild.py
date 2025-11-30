@@ -292,7 +292,7 @@ class EffectiveGripStrength(EnvParameter):
 
 from replay_buffer import ReplayBuffer
 
-
+from grasp_detector import GraspDetector
 
 
 # ========= Pick & Hold (lift) — HER-совместимая обёртка поверх TouchCubeHER_Shaped c куррикулумом =========
@@ -406,9 +406,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.grasp_hold_steps = 2
         self.reach_hold_steps = 1
 
-        # === Grip-effort PBRS (новое) ===
-        self.w_grip_pbrs = 1.2           # вес PBRS по усилию захвата
-        self._grip_phi_last = 0.0        # прошлое значение потенциала
 
 
 
@@ -446,6 +443,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.world_support_share_penalty_obj = WorldSupportPenalty(self, world_support_params=dict(w_force_abs=0.0, w_force_comp=1.0, w_count=0.0))
         self.bilateral_contact_balance_obj = BilateralContactBalance(self)
         self.effective_grip_strength_obj = EffectiveGripStrength(self)
+
+        self.grasp_detector = GraspDetector(self.base.model)
 
         self.replay_buffer = ReplayBuffer(self)
         self.suffix_replay_prob = 0.30   # вероятность стартовать эпизод из «хвоста» успеха
@@ -597,64 +596,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             return bool(self.base.cube_push_penalty_obj._pinch_both_fingers_on_cube())
         return True  # без клешни — не гейтим
 
-    def _reliable_grasp(self, ws_now: float):
-        """
-        Возвращает (ok:bool, score:float, details:dict).
-        База: активный вариант (мгновенные ve/vo + статический режим + двусторонность).
-        Дополнительно: усилие схвата g_eff (учитывает world_support и прижим вниз).
-        """
-
-        # мгновенные скорости
-        ve, vo, _ = self._instant_velocities()
-        ve_n = float(np.linalg.norm(ve))
-        vo_n = float(np.linalg.norm(vo))
-        cos = float(np.dot(ve, vo) / max(ve_n * vo_n, 1e-6))
-
-        if ve_n >= self.follow_vmin:
-            rel_err = float(np.linalg.norm(vo - ve) / (ve_n + 1e-6))
-            base = float(np.clip(1.0 - rel_err, 0.0, 1.0))
-            dir_gate = float(np.clip((cos - self.follow_cos_min) / (1.0 - self.follow_cos_min + 1e-6), 0.0, 1.0))
-            s_follow = base * dir_gate
-        else:
-            # статический хват: оба почти неподвижны и есть двустороннее касание
-            s_follow = 1.0 if (vo_n < self.follow_vmin * 0.6 and self._recent_two_finger_touches()) else 0.0
-
-        # EMA только для отчётности
-        self._ema_follow = (1 - self._ema_beta) * self._ema_follow + self._ema_beta * s_follow
-
-        # двусторонность и компоненты "эффективного усилия"
-        bilat, fL, fR = self.bilateral_contact_balance_obj()
-        # предыдущая и текущая высота для анти-пуш гейта
-        if len(self._kin_hist) < 2:
-            z0 = z1 = float(self._cube()[2])
-        else:
-            z0 = float(self._kin_hist[-2][2][2])
-            z1 = float(self._kin_hist[-1][2][2])
-
-        g_eff, phi_g, det_g = self.effective_grip_strength_obj(ws_now=ws_now, z_prev=z0, z_next=z1,
-                                                             fL=fL, fR=fR, bilat=bilat)
-
-        # мягко усиливаем follow-score через силу захвата (без жёсткого порога)
-        s = s_follow * (0.3 + 0.7 * g_eff)
-
-        support_now = float(ws_now)  # моментальное значение для гейтинга
-        ok = ((self._ema_follow >= self.grasp_score_min) or (s >= self.grasp_score_min)) \
-            and (support_now <= self.support_max_frac) \
-            and self._recent_two_finger_touches()
-
-        details = {
-            "follow": float(self._ema_follow),
-            "world_support": support_now,
-            "cos": cos, "ve": ve_n, "vo": vo_n,
-            "bilateral": bilat,
-            "grip_eff": g_eff, "grip_phi": phi_g
-        }
-        details.update(det_g)
-        return ok, float(self._ema_follow), details
-
-
-
-
+    
 
 
     
@@ -684,9 +626,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # после восстановления обновим некоторые лэчи
         self._kin_hist.clear()
         self._ema_follow = 0.0
-        self._grasp_hold_streak = 0
-        self._grasp_ever = False
-        self._grip_phi_last = 0.0
         self._t_since_reset = 0
 
     def _snapshot_state(self) -> dict:
@@ -710,6 +649,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             best_phase_reached = 0
         else:
             best_phase_reached = self._prev_params["best_phase_reached"][0]
+
+        grasp_onset, grasp_stable, grasp_score, grasp_debug = self.grasp_detector.step(self.base.data)
+
         params = dict(
             eef=eef, 
             elbow_z=_P(self._elbow_z()),
@@ -721,6 +663,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             far_steps = far_steps,
             close_steps = close_steps,
             best_phase_reached = _P(best_phase_reached),
+            grasp_onset=_P(grasp_onset), grasp_stable=_P(grasp_stable), grasp_score=_P(grasp_score),
             __dist = dist          
             )
         return params               
@@ -765,9 +708,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         # Reliable grasp buffers
         self._kin_hist.clear()
         self._ema_follow = 0.0
-        self._grasp_hold_streak = 0
-        self._grasp_ever = False
-        self._grip_phi_last = 0.0
+
+
+        self.grasp_detector.reset(self.base.data)
 
         self.replay_buffer.clear_state_ring()
         # --- Suffix replay reset (только в тренировке) ---
@@ -819,7 +762,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         phi = 1.0 - np.tanh(k * dist)
         return phi
     
-    def calc_phi(self, desired, F, suffix, need_components=False):
+    def calc_phi(self, desired, F, suffix, grasp_relabel_ok, need_components=False):
         eef = F["eef" + suffix]
         d_abs = np.linalg.norm(eef - desired, axis=-1)
         phi_dist = self.phi_dist(d_abs)
@@ -828,10 +771,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         phi_dist = w_dist*phi_dist* (1.0 - 0.30 * near_mask)  # ~80% глушим, чтобы не тянуло «в лоб»  
 
         phi_other = F["other_phi" + suffix][:, 0]
-
-        phi = phi_dist + phi_other
+        phi_grasp = F["grasp_score" + suffix][:, 0]*grasp_relabel_ok
+        phi = phi_dist + phi_other + phi_grasp
         if need_components:
-            return phi, {"_phi": phi, "_phi_dist": phi_dist, "_phi_other": phi_other}
+            return phi, {"_phi": phi, "_phi_dist": phi_dist, "_phi_other": phi_other, "_phi_grasp": phi_grasp}
         return phi
 
 
@@ -846,17 +789,15 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
             ["eef_prev", "elbow_z_prev", "eef", "elbow_z",
              "action_penalty", "floor_penalty", "push_penalty",
              "other_phi", "other_phi_prev", 
-             "grip_phi", "grip_phi_prev",
              "cube_z", "cube_z_prev", "z_target",
-             "grasp", "grasp_prev", "grasp_score",
              "ws", "ws_prev",
              "wshare", "wshare_prev", 
              "t_since_reset",
-             "grasp_ever",
              "eef_target",
              "far_steps", "far_steps_prev",
              "close_steps", "close_steps_prev",
-             "best_phase_reached"
+             "best_phase_reached",
+             "grasp_onset", "grasp_stable", "grasp_score", "grasp_score_prev"
              ],
              optional_keys={"bilateral": np.array([0], dtype=np.float32), "cube_pos": np.array([np.inf, np.inf, np.inf], dtype=np.float32)}
         )
@@ -867,12 +808,12 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         # оценим дистанцию из achieved/desired (абсолютные eef/cube как у родителя)
 
-        grasp_relabel_ok = (np.linalg.norm(desired - F["cube_pos"], axis=1) < 0.03)
+        grasp_relabel_ok = (np.linalg.norm(desired - F["cube_pos"], axis=1) < 0.005).astype(np.float32)
 
 
         alpha = 0.1  # вес PBRS
-        phi, phi_components = self.calc_phi(desired, F, "_prev", need_components=True)
-        phi_next = self.calc_phi(desired, F, "")
+        phi, phi_components = self.calc_phi(desired, F, "_prev", grasp_relabel_ok, need_components=True)
+        phi_next = self.calc_phi(desired, F, "", grasp_relabel_ok)
         shaped = alpha * (gamma * phi_next - phi)
 
 
@@ -886,9 +827,13 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         phase = np.zeros_like(best_phase_reached, dtype=np.int32)
         
         d_abs = np.linalg.norm(F["eef"] - desired, axis=-1)
+        grasp_onset = F["grasp_onset"][:, 0] * grasp_relabel_ok
+        grasp_stable = F["grasp_stable"][:, 0] * grasp_relabel_ok
+        
         phase = np.where(d_abs < self.d_far, 1, phase)
         phase = np.where(d_abs < self.d_close, 2, phase)
-        # phase = np.where(stable_grasp, 3, phase)
+        phase = np.where(grasp_onset > 0, 3, phase)
+        phase = np.where(grasp_stable > 0, 4, phase)
         # phase = np.where(lifted_and_ok, 4, phase)
 
         # 2) Маска переходов в новую фазу
@@ -899,9 +844,9 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         phase_reward = np.zeros_like(phase, dtype=np.float32)
 
         phase_reward += np.where(is_new_phase & (phase == 1), 1.0, 0.0)
-        phase_reward += np.where(is_new_phase & (phase == 2), 3.0, 0.0)
-        # phase_reward += np.where(is_new_phase & (phase == 3), 6.0, 0.0)
-        # phase_reward += np.where(is_new_phase & (phase == 4), 10.0, 0.0)
+        phase_reward += np.where(is_new_phase & (phase == 2), 1.2, 0.0)
+        phase_reward += np.where(is_new_phase & (phase == 3), 6.0, 0.0)
+        phase_reward += np.where(is_new_phase & (phase == 4), 10.0, 0.0)
 
         # 4) Обновляем best_phase_reached
         best_phase_reached = np.maximum(best_phase_reached, phase)
@@ -909,7 +854,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
 
 
-        push_penalty = 0*F["push_penalty"][:, 0]
+        push_penalty = 1*F["push_penalty"][:, 0]
         floor_penalty = 0*F["floor_penalty"][:, 0]
         #other = F["other_penalty"][:, 0]
         action = 0*F["action_penalty"][:, 0]
@@ -975,31 +920,10 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
 
         self.replay_buffer._record_step_state()
 
-        # надёжный захват
-        grasp_ok, grasp_score, grasp_det = self._reliable_grasp(ws_now=ws)
 
-        # двусторонний контакт (для плотной награды и анти-«один палец»)
-        bilat, fL, fR = self.bilateral_contact_balance_obj()
+        
 
-
-        # метрика эффективного захвата и её потенциальная функция для PBRS
-        # высоты для анти-пуш гейта (как в _reliable_grasp)
-        if len(self._kin_hist) < 2:
-            z0 = z1 = cube_z
-        else:
-            z0 = float(self._kin_hist[-2][2][2])
-            z1 = float(self._kin_hist[-1][2][2])
-
-        g_eff, grip_phi, grip_det = self.effective_grip_strength_obj(
-            ws_now=ws, z_prev=z0, z_next=z1, fL=fL, fR=fR, bilat=bilat
-        )        
-
-        # удержание надёжного захвата
-        self._grasp_hold_streak = self._grasp_hold_streak + 1 if grasp_ok else max(0, self._grasp_hold_streak - 1)
-        grasp_state = (self._grasp_hold_streak >= self.grasp_hold_steps)
-        # latched-флаг для shaping
-        self._grasp_ever = self._grasp_ever or bool(grasp_state)
-
+        
 
 
 
@@ -1008,7 +932,7 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self._t_since_reset += 1        
 
         # фазы сейчас
-        flags = self._phase_flags(dist=dist, grasp=grasp_state, cube_z=cube_z)
+        flags = self._phase_flags(dist=dist, grasp=_p["grasp_stable"][0], cube_z=cube_z)
 
         
 
@@ -1027,33 +951,13 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         
         info_reward = _p | self.params_to_prev(self._prev_params) | {
             "eef_target": eef_target.copy(),
-            # "eef_prev": self._eef_prev.copy(),
-            # "elbow_z_prev": np.array([self._elbow_z_prev], dtype=np.float32),
-            # "eef": eef.copy(),
-            # "elbow_z": np.array([elbow_z], dtype=np.float32),
             "action_penalty": np.array([action_penalty], dtype=np.float32), 
-            #"other_penalty": np.array([other_penalty], dtype=np.float32),
             "floor_penalty": np.array([-floor_pen], dtype=np.float32),
             "push_penalty": np.array([-push_pen], dtype=np.float32),
-            # "cube_z": np.array([cube_z], dtype=np.float32),
-            # "cube_z_prev": np.array([self._cube_z_prev], dtype=np.float32),
             "z_target": np.array([float(self._z_target)], dtype=np.float32),
-            "grasp": np.array([1.0 if grasp_state else 0.0], dtype=np.float32),
-            "grasp_prev": np.array([1.0 if (self._grasp_hold_streak > 0) else 0.0], dtype=np.float32),
-            "grasp_score": np.array([float(grasp_score)], dtype=np.float32),
             "target_phase": np.array([int(ts)], dtype=np.int32),
-            # "world_support": np.array([ws], dtype=np.float32),        # (1,)
-            # "world_support_prev": np.array([self._ws_prev], dtype=np.float32),
-            # "wshare": np.array([wshare], dtype=np.float32),
-            # "wshare_prev": np.array([self._wshare_prev], dtype=np.float32),
-            "grasp_ever": np.array([1.0 if self._grasp_ever else 0.0], dtype=np.float32),
             "t_since_reset": np.array([int(self._t_since_reset)], dtype=np.int32),        
-            "bilateral": np.array([bilat], dtype=np.float32),
             "cube_pos": self.base._cube_pos().copy(),
-            # "other_phi": np.array([phi_other], dtype=np.float32),            
-            # "other_phi_prev": np.array([self._phi_other_prev], dtype=np.float32),
-            "grip_phi": np.array([float(grip_phi)], dtype=np.float32),
-            "grip_phi_prev": np.array([float(self._grip_phi_last)], dtype=np.float32),
         }
 
 
@@ -1063,7 +967,6 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         self.last_reward_params = dict(achieved=self._eef()[None, ...], desired=self._cube()[None, ...], info=[info_reward])
         reward_core = self.last_reward.item()
 
-        self._grip_phi_last = float(grip_phi)
 
 
 
@@ -1078,13 +981,14 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         far_steps = _p["far_steps"]
         close_steps = _p["close_steps"]
 
+        d_abs = np.linalg.norm(_p["eef"] - _p["cube"], axis=-1)
         if ts <= 2:
             #term_success = close_steps > self.reach_hold_steps
-            d_abs = np.linalg.norm(_p["eef"] - _p["cube"], axis=-1)
-            term_success = d_abs < self.d_close
+            term_success = d_abs < self.d_far
         else:
-            term_success = False
+            # term_success = False
 
+            term_success = (_p["grasp_stable"][0] > 0)
 
 
         # # успех по текущей целевой фазе (куррикулам)
@@ -1142,6 +1046,8 @@ class PickAndHoldHER_Shaped(TouchCubeHER_Shaped):
         if done_now:
             if ts == self.stage:
                 info["is_success"] = 1.0 if (self._ever_success) else 0.0
+                if (ts < 3) and (d_abs < self.d_far):
+                    info["is_success"] = 1.0
             else:
                 info.pop("is_success", None)  # rehearsal-эпизод: исключаем из метрики
             info["is_success_stage"] = 1.0 if (self._ever_success and ts == self.stage) else 0.0
