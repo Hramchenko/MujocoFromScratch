@@ -533,6 +533,8 @@ def build_argparser():
     p.add_argument("--replay_trajectory", type=str, default="")
     p.add_argument("--replay_step", type=int, default=-1)
 
+    p.add_argument("--use_mocap", type=int, default=-1)
+
     return p
 
 

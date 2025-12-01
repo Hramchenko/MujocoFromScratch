@@ -25,7 +25,7 @@ from mujoco_common import *
 # ====== замедление показа ======
 SLOWDOWN = 3.0  # показывать в 3 раза медленнее сим-времени
 
-from model import MJCF
+from model import load_model
 
 
 
@@ -59,22 +59,42 @@ def get_joint_ids(env, joint_names):
 
 class JointLimitsPenalty(EnvParameter):
 
-    def __init__(self, env,width=0.15):
+    # def __init__(self, env,width=0.15):
+    #     super().__init__(env)
+    #     self.width = width
+    #     self.jnt_ids      = get_joint_ids(env, env.joint_names)
+    #     self.jnt_ranges   = np.vstack([env.model.jnt_range[jid] for jid in self.jnt_ids])
+    #     assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"        
+
+    # def reset(self):
+    #     pass
+
+    # def step(self):        
+    #     target_arm_position = self.data.ctrl[self.jnt_ids]
+    #     return float(
+    #         np.sum(self._hinge_penalty(target_arm_position, self.jnt_ranges, width=self.width))
+    #     )
+    
+
+    def __init__(self, env, width=0.15):
         super().__init__(env)
         self.width = width
         self.jnt_ids      = get_joint_ids(env, env.joint_names)
         self.jnt_ranges   = np.vstack([env.model.jnt_range[jid] for jid in self.jnt_ids])
-        assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"        
+        # индексы в qpos для этих суставов
+        self.qpos_idx = np.array([env.model.jnt_qposadr[jid] for jid in self.jnt_ids], dtype=int)
+        assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"
 
     def reset(self):
         pass
 
-    def step(self):        
-        target_arm_position = self.data.ctrl[self.jnt_ids]
+    def step(self):
+        # штраф по реальному положению суставов
+        q_arm = self.data.qpos[self.qpos_idx]
         return float(
-            np.sum(self._hinge_penalty(target_arm_position, self.jnt_ranges, width=self.width))
+            np.sum(self._hinge_penalty(q_arm, self.jnt_ranges, width=self.width))
         )
-    
+
     def _hinge_penalty(self, q: np.ndarray, bounds: np.ndarray, width):
         """
         Мягкий штраф за приближение к пределам диапазона. Устойчив к разной
@@ -255,23 +275,49 @@ class EnergyPenalty(EnvParameter):
 class TouchCube3DOF(gym.Env):
     metadata = {"render_modes": ["human"], "render_fps": 60}
 
-    def __init__(self, episode_len_sec: float = 6.0, shaping: ShapingCfg = ShapingCfg(), curriculum: bool = True, 
+    def __init__(self, episode_len_sec: float = 6.0, use_mocap=False, shaping: ShapingCfg = ShapingCfg(), curriculum: bool = True, 
                  cube_push_penalty_params=dict(w_push_pen_contact = 1.0, w_push_pen_disp = 10.0, w_push_pen_vel = 0.5)):
         super().__init__()
         self.shaping = shaping
         self.curriculum = curriculum
+        self.use_mocap = use_mocap
 
-        self.model = mujoco.MjModel.from_xml_string(MJCF)
+        self.model = mujoco.MjModel.from_xml_string(load_model(use_mocap=use_mocap))
         self.data  = mujoco.MjData(self.model)
 
         # ids
-        self.eef_site  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE,  "eef_site")
         self.cube_body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY,  "cube")
         self.floor_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,  "floor")
         self.cube_gid  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,  "cube_geom")
         self.eef_gid   = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,  "eef_geom")
         # позиция эффектора читаем через site (глобальные координаты будут в data.site_xpos)
         self.eef_site  = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "eef_site")
+
+
+        # === mocap-режим ===
+        if self.use_mocap:
+            # находим индекс mocap-тела
+            mocap_body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "mocap_eef")
+            assert mocap_body != -1, "body 'mocap_eef' not found in model"
+            mocap_id = int(self.model.body_mocapid[mocap_body])
+            assert mocap_id >= 0, "body 'mocap_eef' is not marked as mocap"
+            self.mocap_id = mocap_id
+
+            # отключаем сервоприводы суставов (они нам больше не нужны)
+            for name in ["a_yaw", "a_pitch", "a_elbow"]:
+                aid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
+                if aid != -1:
+                    # для position-актуатора kp обычно лежит в gainprm[0]
+                    self.model.actuator_gainprm[aid, 0] = 0.0
+
+            # масштаб действия по mocap: сколько метров за 1 шаг при action=1
+            self.mocap_action_scale = np.array([0.08, 0.08, 0.08, 0.30], dtype=np.float64)
+            # рабочий объём эффектора (грубая коробка)
+            self.mocap_workspace = np.array([
+                [0.20, 0.85],   # x
+                [-0.45, 0.45],  # y
+                [0.02, 0.45],   # z
+            ], dtype=np.float64)        
 
         # геомы руки (КРОМЕ энд-эффектора) — теперь только link1 и link2
         self.arm_non_eef_gids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n)
@@ -320,7 +366,10 @@ class TouchCube3DOF(gym.Env):
         self.jnt_ranges   = np.vstack([self.model.jnt_range[jid] for jid in self.jnt_ids])
         assert float(self.jnt_ranges[0, 1]) > 3.0, "joint ranges too small: check angle units"
 
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
+        if not self.use_mocap:
+            self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
+        else:
+            self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(3 + 1,), dtype=np.float32)
         obs_dim = + e_sensors_dim + 15 + (3 if self.has_gripper else 0) 
         high    = np.inf * np.ones(obs_dim, dtype=np.float32)  # + [ql, qr, width] если есть схват
 
@@ -353,6 +402,8 @@ class TouchCube3DOF(gym.Env):
         self.floor_contact_detector = FloorContactDetection(self)
         self.energy_penalty_obj = EnergyPenalty(self)
 
+        
+
     def seed(self, seed=None):
         self._rng = np.random.default_rng(seed)
 
@@ -375,18 +426,29 @@ class TouchCube3DOF(gym.Env):
 
         
         self.data.qpos[0:3] = start_q
-        if self.has_gripper and self.data.ctrl.shape[0] >= 4:
+        if not self.use_mocap:
             self.data.ctrl[:3] = start_q
+
+        if self.has_gripper:
             # полураскрытое стартовое положение схвата
-            self.data.ctrl[3]  = float(np.clip(0.2, float(self.grip_range[0]), float(self.grip_range[1])))
-        else:
-            self.data.ctrl[:]  = start_q
+            self.data.ctrl[self.a_grip]  = float(np.clip(0.2, float(self.grip_range[0]), float(self.grip_range[1])))
+            assert(self.a_grip == 3)
 
         x, y, z = cube_pos
         quat  = quat_from_eulerXYZ(0, 0, self._rng.uniform(-math.pi, math.pi))
         set_freejoint_pose(self.model, self.data, "cube_free", np.array([x, y, z]), quat)
 
+
+
+
+
+
         mujoco.mj_forward(self.model, self.data)
+
+
+        if self.use_mocap:
+            self._sync_mocap_to_eef()
+
         self._step_count     = 0
         self._episode_idx   += 1
         self._prev_cube_pos  = self._cube_pos()
@@ -397,6 +459,17 @@ class TouchCube3DOF(gym.Env):
         self.cube_push_penalty_obj.reset()
 
         return obs, info
+
+
+
+    def _sync_mocap_to_eef(self):
+        """Поставить mocap-тело ровно в текущую позу эффектора."""
+        if not self.use_mocap:
+            return
+        m_id = self.mocap_id
+        self.data.mocap_pos[m_id] = self.data.xpos[self.eef_site].copy()
+        self.data.mocap_quat[m_id] = self.data.xquat[self.eef_site].copy()
+
 
     def reset(self, *, seed=None, options=None):
         # куррикулум спауна цели
@@ -443,21 +516,45 @@ class TouchCube3DOF(gym.Env):
     def step(self, action):
         action = np.clip(action, -1.0, 1.0).astype(np.float64)
 
-        # целевая поза = текущая ctrl + приращение (клип по диапазонам)
-        target = self.data.ctrl.copy()
-        target[:3] = np.clip(
-            target[:3] + self.action_scale[:3] * action[:3],
-            self.jnt_ranges[:, 0],
-            self.jnt_ranges[:, 1]
-        )
-        if self.has_gripper:
-            target[3] = np.clip(
-                target[3] + self.action_scale[3] * action[3], float(self.grip_range[0]), float(self.grip_range[1]))
-
-        self.data.ctrl[:] = target
-
         prev_dist = self._distance()
         prev_cube = self._prev_cube_pos if self._prev_cube_pos is not None else self._cube_pos()
+
+        if not self.use_mocap:
+            # целевая поза = текущая ctrl + приращение (клип по диапазонам)
+            target = self.data.ctrl.copy()
+            target[:3] = np.clip(
+                target[:3] + self.action_scale[:3] * action[:3],
+                self.jnt_ranges[:, 0],
+                self.jnt_ranges[:, 1]
+            )
+            if self.has_gripper:
+                target[3] = np.clip(
+                    target[3] + self.action_scale[3] * action[3], float(self.grip_range[0]), float(self.grip_range[1]))
+
+            self.data.ctrl[:] = target
+        else:
+            # === mocap-режим: [d_x, d_y, d_z, d_grip] ===
+            dx, dy, dz = self.mocap_action_scale[:3] * action[:3]
+
+            mpos = self.data.mocap_pos[self.mocap_id].copy()
+            mpos = mpos + np.array([dx, dy, dz], dtype=np.float64)
+
+            # ограничиваем рабочее пространство
+            low = self.mocap_workspace[:, 0]
+            high = self.mocap_workspace[:, 1]
+            mpos = np.clip(mpos, low, high)
+
+            self.data.mocap_pos[self.mocap_id] = mpos
+
+            # привод схвата — тот же a_grip
+            if self.has_gripper:
+                curr = self.data.ctrl[self.a_grip]
+                curr = np.clip(
+                    curr + self.mocap_action_scale[3] * action[3],
+                    float(self.grip_range[0]),
+                    float(self.grip_range[1]),
+                )
+                self.data.ctrl[self.a_grip] = curr            
 
         # физика: несколько подшагов
         for _ in range(self.substeps):

@@ -465,7 +465,7 @@ class TouchCubeHER_Shaped(gym.Env):
 
 def build_base(args) -> TouchCube3DOF:
     cube_push_penalty_params=dict(w_push_pen_contact=args.w_push_contact, w_push_pen_disp=args.w_push_disp, w_push_pen_vel=args.w_push_vel)
-    base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum, cube_push_penalty_params=cube_push_penalty_params)
+    base = TouchCube3DOF(episode_len_sec=6.0, curriculum=not args.no_curriculum, cube_push_penalty_params=cube_push_penalty_params, use_mocap=(args.use_mocap > 0))
     if args.base_substeps > 0:
         base.substeps = int(args.base_substeps)
     if args.inner_action_scale_mul != 1.0:
