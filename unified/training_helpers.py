@@ -227,23 +227,30 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
     #     env = load_vecnorm_if_any(env, vn_candidate)
 
     # 3) модель
+    model_type = args.model.lower()
     if args.resume:
 
         if args.normalize:
             env = load_vecnorm_strict(env, os.path.join(ckpt_path, "vecnorm.pt"), freeze_stats=False)
 
         print(f"[train] resume from {ckpt_path}")
-        model = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
-        if True:
-            # replay_buffer_step_*.pkl
-            
-            rb_path = os.path.join(ckpt_path, f"replay_buffer")
-            try:
-                model.load_replay_buffer(rb_path)
-                print(f"[train] loaded replay buffer: {rb_path}")
-            except Exception as e:
-                print(f"[train] replay buffer load failed: {e}")
-        evaluate_model(env, model)
+        
+        if model_type == "sac+her":
+            model = SAC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
+            if True:
+                # replay_buffer_step_*.pkl
+                
+                rb_path = os.path.join(ckpt_path, f"replay_buffer")
+                try:
+                    model.load_replay_buffer(rb_path)
+                    print(f"[train] loaded replay buffer: {rb_path}")
+                except Exception as e:
+                    print(f"[train] replay buffer load failed: {e}")
+            evaluate_model(env, model)
+        elif model_type == "tqc":
+            model = TQC.load(os.path.join(ckpt_path, "model.zip"), env=env, tensorboard_log=args.tb_log, print_system_info=False)
+        else: 
+            raise Exception()
     else:    
         # HER-буфер: можно сэмплировать только после конца 1-го эпизода → задержим старт
         max_ep_len = get_max_ep_len_from_any(env)
@@ -253,30 +260,49 @@ def train_sac_her(args, env_builder, curriculum_callback=None, vec_monitor_keywo
         train_freq_steps = args.train_freq_steps if args.train_freq_steps > 0 else max_ep_len
         train_freq = (train_freq_steps, "step")
         gradient_steps = args.gradient_steps  # -1 → столько же градиентных шагов, сколько собрано
-
-        model = SAC(
-            policy="MultiInputPolicy",            # Dict-obs (GoalEnv) — необходимо для HER
-            env=env,
-            replay_buffer_class=HerReplayBuffer,  # HER как буфер (SB3)
-            replay_buffer_kwargs=dict(
-                n_sampled_goal=args.n_sampled_goal,
-                goal_selection_strategy=args.goal_strategy,
-                copy_info_dict=True,
-            ),
-            buffer_size=args.buffer_size,
-            batch_size=args.batch_size,
-            gamma=args.gamma,
-            learning_rate=args.lr,
-            ent_coef=args.ent_coef,
-            target_entropy=args.target_entropy,
-            learning_starts=learning_starts,
-            train_freq=train_freq,
-            gradient_steps=gradient_steps,
-            verbose=1,
-            device="auto",
-            tensorboard_log=args.tb_log,
-            stats_window_size=args.stats_window_size,  # сглаживание mean-метрик в консоли
-        )
+        if model_type == "sac+her":
+            model = SAC(
+                policy="MultiInputPolicy",            # Dict-obs (GoalEnv) — необходимо для HER
+                env=env,
+                replay_buffer_class=HerReplayBuffer,  # HER как буфер (SB3)
+                replay_buffer_kwargs=dict(
+                    n_sampled_goal=args.n_sampled_goal,
+                    goal_selection_strategy=args.goal_strategy,
+                    copy_info_dict=True,
+                ),
+                buffer_size=args.buffer_size,
+                batch_size=args.batch_size,
+                gamma=args.gamma,
+                learning_rate=args.lr,
+                ent_coef=args.ent_coef,
+                target_entropy=args.target_entropy,
+                learning_starts=learning_starts,
+                train_freq=train_freq,
+                gradient_steps=gradient_steps,
+                verbose=1,
+                device="auto",
+                tensorboard_log=args.tb_log,
+                stats_window_size=args.stats_window_size,  # сглаживание mean-метрик в консоли
+            )
+        elif model_type == "tqc":
+            model = TQC(
+                policy="MultiInputPolicy",            # Dict-obs (GoalEnv) — необходимо для HER
+                env=env,
+                batch_size=args.batch_size,
+                gamma=args.gamma,
+                learning_rate=args.lr,
+                ent_coef=args.ent_coef,
+                target_entropy=args.target_entropy,
+                learning_starts=learning_starts,
+                train_freq=train_freq,
+                gradient_steps=gradient_steps,
+                verbose=1,
+                device="auto",
+                tensorboard_log=args.tb_log,
+                stats_window_size=args.stats_window_size,  # сглаживание mean-метрик в консоли
+            )       
+        else:
+            raise Exception()     
         print(f"[train] n_envs={args.n_envs}, max_ep_len={max_ep_len}, "
             f"learning_starts={learning_starts}, train_freq={train_freq}, gradient_steps={gradient_steps}")
 
@@ -359,14 +385,19 @@ def replay_step(args, env_builder, vec_monitor_keywords=None):
     for k in components:
         print(f"{k}: {components[k]}")
 
-
+from sb3_contrib import TQC
 
 def demo_sac_her(args, env_builder, vec_monitor_keywords=None):
     eval_env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True)
     env = make_env_demo(args, env_builder, vec_monitor_keywords=vec_monitor_keywords, resume=True, train_mode_flag=False)
 
-
-    model = SAC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
+    model_type = args.model.lower()
+    if model_type == "sac+her":
+        model = SAC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
+    elif model_type == "tqc":
+        model = TQC.load(os.path.join(args.ckpt_path, "model.zip"), env=env)  # для HER грузим с env
+    else:
+        raise Exception()
 
     evaluate_model(eval_env, model)
 
@@ -424,6 +455,8 @@ def build_argparser():
     p = argparse.ArgumentParser(description="SAC+HER (parallel + curriculum + periodic viewer + eval) for TouchCube3DOF")
 
     # Режимы
+    p.add_argument("--model", type=str, default="sac+her")
+
     p.add_argument("--train-steps", type=int, default=0)
     p.add_argument("--demo-episodes", type=int, default=0)
     p.add_argument("--model-path", type=str, default="sac_her_touchcube_parallel.zip")
