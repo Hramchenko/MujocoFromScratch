@@ -1,15 +1,29 @@
 import os
+import numpy as np
 from sb3_contrib import TQC
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, sync_envs_normalization
 from stable_baselines3.common.monitor import Monitor
 
 from simple_gpt_env import TouchCubeEnv
+from simple_gpt_env_v2 import TouchCubeEnvV2
+from simple_gpt_env_v3 import TouchCubeEnvV3
+from simple_gpt_env_v4 import TouchCubeEnvV4
+from simple_gpt_env_v5 import TouchCubeEnvV5
 from soft_gating_env import TouchCubeSoftEnv
+from soft_gating_env_v2 import TouchCubeSoftEnvV2
 
 from video_callback import TimedTrajectoryVideoCallback
 
 #ENV_TYPE = "simple"
-ENV_TYPE = "soft_gating"
+#ENV_TYPE = "simple_v2"
+#ENV_TYPE = "simple_v3"
+ENV_TYPE = "simple_v5"
+#ENV_TYPE = "soft_gating"
+#ENV_TYPE = "soft_gating_v2"
+
+#GRADIENT_STEPS_MODE = "classic"
+GRADIENT_STEPS_MODE = "adaptive"
+
 
 # ---------- env factory ----------
 def make_env(xml_path: str, seed: int = 0):
@@ -21,8 +35,27 @@ def make_env(xml_path: str, seed: int = 0):
         )
         if ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
+        elif ENV_TYPE == "simple_v2":
+            env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
+        elif ENV_TYPE == "simple_v3":
+            env = TouchCubeEnvV3(use_delta_control=True,
+    max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 3, 3, 2, 4, 4), drag_penalty_scale=0.08, **params)
+        elif ENV_TYPE == "simple_v4":
+            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wpads.xml"
+            env = TouchCubeEnvV4(**params)
+        elif ENV_TYPE == "simple_v5":
+            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wpads.xml"
+            env = TouchCubeEnvV5(
+                grasp_pressure_on_kpa=12.0,
+                grasp_pressure_off_kpa=7.0,
+                grasp_depth_on=0.0015,
+                grasp_depth_off=0.0008,
+                transport_bottom_min_frac=0.10,
+                transport_bottom_max_frac=0.30, **params)
         elif ENV_TYPE == "soft_gating":
             env = TouchCubeSoftEnv(**params)
+        elif ENV_TYPE == "soft_gating_v2":
+            env = TouchCubeSoftEnvV2(**params)            
         else:
             raise Exception()
         env = Monitor(env)
@@ -55,6 +88,17 @@ if __name__ == "__main__":
         verbose=1,
     )
 
+    gamma=0.99
+    if ENV_TYPE == "soft_gating_v2":
+        gamma = 0.99 # Важно совпадение с gamma средой
+
+    if GRADIENT_STEPS_MODE == "classic":
+        gradient_steps = 1
+    elif GRADIENT_STEPS_MODE == "adaptive":
+        gradient_steps = -1
+    else:
+        raise Exception()
+
     model = TQC(
         "MlpPolicy",
         train_env,
@@ -62,9 +106,9 @@ if __name__ == "__main__":
         buffer_size=1_000_000,
         batch_size=256,
         tau=0.005,
-        gamma=0.99,
+        gamma=gamma,
         train_freq=1,
-        gradient_steps=1,
+        gradient_steps=gradient_steps,
         ent_coef="auto",
         policy_kwargs=dict(net_arch=[256, 256]),
         verbose=1,
