@@ -598,6 +598,23 @@ class TouchCubeEnvV5(gym.Env):
             "pad_pressure_kpa": tuple(map(float, self._pad_pressure_ema)),
             "pad_depth_m": tuple(map(float, self._pad_depth_ema)),
             "cube_bottom_z": float(self._cube_bottom_z()),
+
+            "term": terminated,
+            "trunc": truncated,
+        }
+        self.last_step_info = info
+        self.last_reward_params = {}
+
+        
+
+        self.last_reward_components = {
+            "total": reward, "stage": self.stage,
+            "_grasp_on_count": self._grasp_on_count,
+            "_grasp_off_count": self._grasp_off_count,
+            "_pad_pressure_ema_0": self._pad_pressure_ema[0]*1000,
+            "_pad_pressure_ema_1": self._pad_pressure_ema[1]*1000,
+            "_pad_depth_ema_0": self._pad_depth_ema[0],
+            "_pad_depth_ema_1": self._pad_depth_ema[1]
         }
         return obs, reward, terminated, truncated, info
 
@@ -621,3 +638,12 @@ class TouchCubeEnvV5(gym.Env):
             except Exception:
                 pass
             self._viewer = None
+
+    def get_debug_snapshot(self):
+        from mujoco_debugging.trajectory_logger import make_snapshot
+        from copy import deepcopy
+        snap = make_snapshot(self.model, self.data)
+        for k in self.last_reward_components:
+            snap[f"reward_component/{k}"] = float(self.last_reward_components[k])        
+        reward_function_params = deepcopy(self.last_reward_params)
+        return snap, reward_function_params, deepcopy(self.last_step_info)        

@@ -5,43 +5,30 @@ from stable_baselines3.common.callbacks import BaseCallback
 import pickle
 
 """
-    # Добавь эти методы в env
-
-    def _ensure_ids(self):
-        if not hasattr(self, "_eef_site_id"):
-            self._eef_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "ee_center_site")  # поменяйте имя
-
-
-    # Возвращает словарь numpy-массивов/чисел для логгинга.
-    def get_debug_snapshot(self):
-        
-        self._ensure_ids()
-        m, d = self.model, self.data
-
-        snap = {
-            "t": float(d.time),
-            "qpos": d.qpos.copy(),                       # (nq,)
-            "qvel": d.qvel.copy(),                       # (nv,)
-            "ctrl": d.ctrl.copy(),                       # (nu,)
-            "qfrc_actuator": d.qfrc_actuator.copy(),     # (nv,) крутящие моменты/силы в DOF от актуаторов
-            "actuator_force": d.actuator_force.copy(),   # (nu,) сила/момент в каждом актуаторе
-            "qfrc_constraint": d.qfrc_constraint.copy(), # (nv,) контакты/ограничения
-            "cfrc_ext": d.cfrc_ext.copy().reshape(m.nbody, 6),  # (nbody, 6) внешн. сила/момент на каждом теле (мировые координаты)
-            "eef_xyz": d.site_xpos[self._eef_site_id].copy(),   # (3,)
-        }
-        # Если цель храните в среде:
-        if hasattr(self, "target_xyz"):
-            snap["target_xyz"] = np.array(self.target_xyz, dtype=float)
-            snap["to_target"] = snap["target_xyz"] - snap["eef_xyz"]
-        # (опционально) последняя награда/компоненты
-        if hasattr(self, "last_reward"):
-            snap["reward"] = float(self.last_reward)
-
-        return snap
+    # Добавь этот метод в env
+        from mujoco_debugging.trajectory_logger import make_snapshot
+        from copy import deepcopy
+        snap = make_snapshot(self.model, self.data)
+        reward_function_params = deepcopy(self.last_reward_params)
+        return snap, reward_function_params, deepcopy(self.last_step_info)   
 
 """
 
 from datetime import datetime
+
+def make_snapshot(m, d):
+    snap = {
+        "t": float(d.time),
+        "qpos": d.qpos.copy(),                       # (nq,)
+        "qvel": d.qvel.copy(),                       # (nv,)
+        "ctrl": d.ctrl.copy(),                       # (nu,)
+        "qfrc_actuator": d.qfrc_actuator.copy(),     # (nv,) крутящие моменты/силы в DOF от актуаторов
+        "actuator_force": d.actuator_force.copy(),   # (nu,) сила/момент в каждом актуаторе
+        "qfrc_constraint": d.qfrc_constraint.copy(), # (nv,) контакты/ограничения
+        "cfrc_ext": d.cfrc_ext.copy().reshape(m.nbody, 6),  # (nbody, 6) внешн. сила/момент на каждом теле (мировые координаты)
+        #"eef_xyz": d.site_xpos[self._eef_site_id].copy(),   # (3,)
+    } 
+    return snap   
 
 class TrajectoryLoggerCallback(BaseCallback):
     def __init__(self, save_dir="logs/traj", store_every=1):
@@ -85,7 +72,13 @@ class TrajectoryLoggerCallback(BaseCallback):
                 ep[k] = np.stack([s[k] for s in snaps], axis=0)
             else:
                 ep[k] = np.array([s[k] for s in snaps])
-        last_step_info = self._last_step_info[env_idx]
+        last_step_info_ = self._last_step_info[env_idx]
+        last_step_info = {}
+        for k in last_step_info_:
+            v = last_step_info_[k]
+            if isinstance(v, np.ndarray):
+                v = v.tolist()
+            last_step_info[k] = v
         meta = {
             "env_idx": env_idx,
             "episode_id": self._ep_id[env_idx],

@@ -40,7 +40,7 @@ def data_api():
         return None
 
     t = np.asarray(Z["t"], dtype=float).ravel()
-    eef = np.asarray(Z["eef_xyz"], dtype=float)
+    #eef = np.asarray(Z["eef_xyz"], dtype=float)
     ctrl = np.asarray(Z["ctrl"], dtype=float)
     qfrc = np.asarray(Z["qfrc_actuator"], dtype=float)
 
@@ -64,7 +64,7 @@ def data_api():
 
     payload = {
         "t": t.tolist(),
-        "eef": eef.tolist(),
+        #"eef": eef.tolist(),
         "to_target": arr_or_none("to_target"),
         "ctrl": ctrl.tolist(),
         "qfrc": qfrc.tolist(),

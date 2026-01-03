@@ -13,6 +13,7 @@ from soft_gating_env import TouchCubeSoftEnv
 from soft_gating_env_v2 import TouchCubeSoftEnvV2
 
 from video_callback import TimedTrajectoryVideoCallback
+from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
 
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_v2"
@@ -24,6 +25,8 @@ ENV_TYPE = "simple_v5"
 #GRADIENT_STEPS_MODE = "classic"
 GRADIENT_STEPS_MODE = "adaptive"
 
+experiment_spec = "_cont"
+pretrained = "/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
 
 # ---------- env factory ----------
 def make_env(xml_path: str, seed: int = 0):
@@ -70,11 +73,21 @@ if __name__ == "__main__":
     # ---- TRAIN ENV ----
     n_envs = 8
     train_env = DummyVecEnv([make_env(xml_path, seed=i) for i in range(n_envs)])
-    train_env = VecNormalize(train_env, norm_obs=True, norm_reward=False, clip_obs=10.0)
+    if pretrained == "":
+        train_env = VecNormalize(train_env, norm_obs=True, norm_reward=False, clip_obs=10.0)
+    else:
+        train_env = VecNormalize.load(f"{pretrained}/vecnormalize.pkl", train_env)
+        train_env.training = True
+        train_env.norm_reward = False
+        train_env.clip_obs = 10.0
 
     # ---- EVAL ENV (1 env) for видео ----
     eval_env = DummyVecEnv([make_env(xml_path, seed=12345)])
     eval_env = VecNormalize(eval_env, norm_obs=True, norm_reward=False, clip_obs=10.0, training=False)
+
+    save_dir = f"checkpoints/simple_gpt_vis/{ENV_TYPE}{experiment_spec}/"
+
+    os.makedirs(save_dir, exist_ok=True)
 
     # callback: 1 trajectory every ~10 minutes
     video_cb = TimedTrajectoryVideoCallback(
@@ -87,6 +100,7 @@ if __name__ == "__main__":
         deterministic=True,
         verbose=1,
     )
+    trajectory_logger_cb = TrajectoryLoggerCallback(os.path.join(save_dir, "trajectories"), store_every=1)
 
     gamma=0.99
     if ENV_TYPE == "soft_gating_v2":
@@ -99,23 +113,27 @@ if __name__ == "__main__":
     else:
         raise Exception()
 
-    model = TQC(
-        "MlpPolicy",
-        train_env,
-        learning_rate=3e-4,
-        buffer_size=1_000_000,
-        batch_size=256,
-        tau=0.005,
-        gamma=gamma,
-        train_freq=1,
-        gradient_steps=gradient_steps,
-        ent_coef="auto",
-        policy_kwargs=dict(net_arch=[256, 256]),
-        verbose=1,
-    )
+    if pretrained != "":
+        print(f"Loading pretrained model from {pretrained}")
+        model = TQC.load(f"{pretrained}/tqc_touch_cube", env=train_env)
+    else:
+        model = TQC(
+            "MlpPolicy",
+            train_env,
+            learning_rate=3e-4,
+            buffer_size=1_000_000,
+            batch_size=256,
+            tau=0.005,
+            gamma=gamma,
+            train_freq=1,
+            gradient_steps=gradient_steps,
+            ent_coef="auto",
+            policy_kwargs=dict(net_arch=[256, 256]),
+            verbose=1,
+        )
 
-    model.learn(total_timesteps=2_000_000, callback=video_cb)
+    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb])
 
-    os.makedirs(f"checkpoints/simple_gpt_vis/{ENV_TYPE}/", exist_ok=True)
-    model.save(f"checkpoints/simple_gpt_vis/{ENV_TYPE}/tqc_touch_cube")
-    train_env.save(f"checkpoints/simple_gpt_vis/{ENV_TYPE}/vecnormalize.pkl")
+
+    model.save(f"{save_dir}/tqc_touch_cube")
+    train_env.save(f"{save_dir}/vecnormalize.pkl")

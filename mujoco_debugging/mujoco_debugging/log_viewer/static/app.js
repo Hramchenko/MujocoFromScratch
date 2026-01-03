@@ -228,7 +228,7 @@ function makeTimeTicksFormatter(tArray) {
 
 function createCharts(data) {
   const t = data.t;
-  const eef = data.eef;
+  // const eef = data.eef;
   const to_target = data.to_target;
   const ctrl = data.ctrl;
   const qfrc = data.qfrc;
@@ -244,66 +244,66 @@ function createCharts(data) {
   initCamera(data.camera || null);
 
   const labels = t;
-  const eef_x = eef.map((row) => row[0]);
-  const eef_y = eef.map((row) => row[1]);
-  const eef_z = eef.map((row) => row[2]);
+  // const eef_x = eef.map((row) => row[0]);
+  // const eef_y = eef.map((row) => row[1]);
+  // const eef_z = eef.map((row) => row[2]);
 
   let dist = null;
   if (to_target) {
     dist = to_target.map((row) => Math.hypot(row[0], row[1], row[2]));
   }
 
-  // --- EEF + dist ---
-  const ctx_eef = document.getElementById("canvas_eef").getContext("2d");
-  const eefDatasets = [
-    { label: "eef_x", data: eef_x, borderWidth: 1, fill: false },
-    { label: "eef_y", data: eef_y, borderWidth: 1, fill: false },
-    { label: "eef_z", data: eef_z, borderWidth: 1, fill: false },
-  ];
-  if (dist) {
-    eefDatasets.unshift({
-      label: "|to_target|",
-      data: dist,
-      borderWidth: 1,
-      fill: false,
-    });
-  }
+  // // --- EEF + dist ---
+  // const ctx_eef = document.getElementById("canvas_eef").getContext("2d");
+  // const eefDatasets = [
+  //   { label: "eef_x", data: eef_x, borderWidth: 1, fill: false },
+  //   { label: "eef_y", data: eef_y, borderWidth: 1, fill: false },
+  //   { label: "eef_z", data: eef_z, borderWidth: 1, fill: false },
+  // ];
+  // if (dist) {
+  //   eefDatasets.unshift({
+  //     label: "|to_target|",
+  //     data: dist,
+  //     borderWidth: 1,
+  //     fill: false,
+  //   });
+  // }
 
-  charts.eef = new Chart(ctx_eef, {
-    type: "line",
-    data: {
-      labels: labels,
-      datasets: eefDatasets,
-    },
-  options: {
-    responsive: true,
-    animation: false,
-    aspectRatio: default_aspect_ratio,
-    elements: {
-      point: {
-        radius: 0, // убираем точки, только линии
-      },
-    },
-    scales: {
-      x: {
-        title: { display: true, text: "t, s" },
-        ticks: {
-          autoSkip: true,
-          maxTicksLimit: 8,      // максимум ~8 подписей
-          maxRotation: 0,
-          minRotation: 0,
-          callback: timeTicksFormatter,
-        },
-      },
-      y: {
-        title: { display: true, text: "EEF / dist" },
-      },
-    },
-    plugins: {
-      legend: { display: true, position: "bottom" },
-    },
-  },
-  });
+  // charts.eef = new Chart(ctx_eef, {
+  //   type: "line",
+  //   data: {
+  //     labels: labels,
+  //     datasets: eefDatasets,
+  //   },
+  // options: {
+  //   responsive: true,
+  //   animation: false,
+  //   aspectRatio: default_aspect_ratio,
+  //   elements: {
+  //     point: {
+  //       radius: 0, // убираем точки, только линии
+  //     },
+  //   },
+  //   scales: {
+  //     x: {
+  //       title: { display: true, text: "t, s" },
+  //       ticks: {
+  //         autoSkip: true,
+  //         maxTicksLimit: 8,      // максимум ~8 подписей
+  //         maxRotation: 0,
+  //         minRotation: 0,
+  //         callback: timeTicksFormatter,
+  //       },
+  //     },
+  //     y: {
+  //       title: { display: true, text: "EEF / dist" },
+  //     },
+  //   },
+  //   plugins: {
+  //     legend: { display: true, position: "bottom" },
+  //   },
+  // },
+  // });
 
   // --- ctrl + tau ---
   const ctx_ctrl = document.getElementById("canvas_ctrl").getContext("2d");
@@ -555,7 +555,7 @@ function createCharts(data) {
   function updateStatus(i) {
     i = Math.max(0, Math.min(i, t.length - 1));
     const ti = t[i];
-    const eefi = eef[i];
+    // const eefi = eef[i];
     const ctrli = ctrl[i];
     const qfrci = qfrc[i];
     const Ri = reward ? reward[i] : null;
@@ -564,9 +564,10 @@ function createCharts(data) {
       : null;
 
     const head = `i = ${i} / ${t.length - 1},  t = ${ti.toFixed(3)} s`;
-    const eefStr = `EEF = (${eefi[0].toFixed(3)}, ${eefi[1].toFixed(
-      3
-    )}, ${eefi[2].toFixed(3)})`;
+    // const eefStr = `EEF = (${eefi[0].toFixed(3)}, ${eefi[1].toFixed(
+    //   3
+    // )}, ${eefi[2].toFixed(3)})`;
+    const eefStr = "";
     const distStr = disti !== null ? `|to_target| = ${disti.toFixed(3)}` : "";
     const ctrlStr =
       "ctrl[0:4] = [" +
