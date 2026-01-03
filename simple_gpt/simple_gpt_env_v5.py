@@ -251,9 +251,35 @@ class TouchCubeEnvV5(gym.Env):
         adr = int(self.model.sensor_adr[sensor_id])
         return float(self.data.sensordata[adr])
 
+    # def _pad_force(self) -> tuple[float, float]:
+    #     """Normal contact force on each pad (N), from touch sensors."""
+    #     return self._sensor_scalar(self.pad_l_touch_id), self._sensor_scalar(self.pad_r_touch_id)
+
+
     def _pad_force(self) -> tuple[float, float]:
-        """Normal contact force on each pad (N), from touch sensors."""
-        return self._sensor_scalar(self.pad_l_touch_id), self._sensor_scalar(self.pad_r_touch_id)
+        """Normal contact force on each pad (N), computed from pad<->cube contacts."""
+        fL = 0.0
+        fR = 0.0
+        cf = np.zeros(6, dtype=np.float64)  # [normal, tangent1, tangent2, ...]
+        for i in range(self.data.ncon):
+            c = self.data.contact[i]
+            g1, g2 = c.geom1, c.geom2
+
+            is_L = (g1 == self.pad_l_geom_id and g2 == self.cube_geom_id) or (g2 == self.pad_l_geom_id and g1 == self.cube_geom_id)
+            is_R = (g1 == self.pad_r_geom_id and g2 == self.cube_geom_id) or (g2 == self.pad_r_geom_id and g1 == self.cube_geom_id)
+            if not (is_L or is_R):
+                continue
+
+            mujoco.mj_contactForce(self.model, self.data, i, cf)
+            fn = max(0.0, float(cf[0]))  # нормальная сила
+
+            if is_L:
+                fL += fn
+            else:
+                fR += fn
+
+        return fL, fR
+
 
     def _pad_pressure_kpa(self) -> tuple[float, float]:
         """Pressure proxy (kPa) on each pad: touch_force / pad_area."""
@@ -611,8 +637,8 @@ class TouchCubeEnvV5(gym.Env):
             "total": reward, "stage": self.stage,
             "_grasp_on_count": self._grasp_on_count,
             "_grasp_off_count": self._grasp_off_count,
-            "_pad_pressure_ema_0": self._pad_pressure_ema[0]*1000,
-            "_pad_pressure_ema_1": self._pad_pressure_ema[1]*1000,
+            "_pad_pressure_ema_0": self._pad_pressure_ema[0],
+            "_pad_pressure_ema_1": self._pad_pressure_ema[1],
             "_pad_depth_ema_0": self._pad_depth_ema[0],
             "_pad_depth_ema_1": self._pad_depth_ema[1]
         }
