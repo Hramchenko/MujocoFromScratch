@@ -46,12 +46,15 @@ class TouchCubeEnvV5(gym.Env):
         transport_bottom_min_frac: float = 0.10,
         transport_bottom_max_frac: float = 0.30,
         transport_height_weight: float = 2.0,
+        use_depth_logic = True
     ):
         super().__init__()
         self.xml_path = xml_path
         self.frame_skip = int(frame_skip)
         self.max_steps = int(max_steps)
         self.render_mode = render_mode
+
+        self.use_depth_logic = use_depth_logic
 
         self.rng = np.random.default_rng(seed)
 
@@ -108,8 +111,9 @@ class TouchCubeEnvV5(gym.Env):
         # grasp detection params
         self.grasp_pressure_on_kpa = float(grasp_pressure_on_kpa)
         self.grasp_pressure_off_kpa = float(grasp_pressure_off_kpa)
-        self.grasp_depth_on = float(grasp_depth_on)
-        self.grasp_depth_off = float(grasp_depth_off)
+        if self.use_depth_logic:
+            self.grasp_depth_on = float(grasp_depth_on)
+            self.grasp_depth_off = float(grasp_depth_off)
         self.grasp_debounce_steps = int(max(1, grasp_debounce_steps))
         self.pressure_ema_alpha = float(np.clip(pressure_ema_alpha, 0.0, 1.0))
 
@@ -128,7 +132,8 @@ class TouchCubeEnvV5(gym.Env):
         self._grasp_on_count = 0
         self._grasp_off_count = 0
         self._pad_pressure_ema = np.zeros(2, dtype=np.float64)
-        self._pad_depth_ema = np.zeros(2, dtype=np.float64)
+        if self.use_depth_logic:
+            self._pad_depth_ema = np.zeros(2, dtype=np.float64)
 
         # ctrl ranges from actuators in xml (4 actuators)
         # order in xml: a_yaw, a_pitch, a_elbow, a_grip
@@ -292,23 +297,34 @@ class TouchCubeEnvV5(gym.Env):
         """Update self._grasped using pad pressures+penetration with hysteresis."""
         # raw signals
         pL, pR = self._pad_pressure_kpa()
-        dL = self._pad_penetration(self.pad_l_geom_id)
-        dR = self._pad_penetration(self.pad_r_geom_id)
+        if self.use_depth_logic:
+            dL = self._pad_penetration(self.pad_l_geom_id)
+            dR = self._pad_penetration(self.pad_r_geom_id)
 
         # EMA to avoid instant toggles from noisy contacts
         a = self.pressure_ema_alpha
         self._pad_pressure_ema = (1.0 - a) * self._pad_pressure_ema + a * np.array([pL, pR], dtype=np.float64)
-        self._pad_depth_ema = (1.0 - a) * self._pad_depth_ema + a * np.array([dL, dR], dtype=np.float64)
+        if self.use_depth_logic:
+            self._pad_depth_ema = (1.0 - a) * self._pad_depth_ema + a * np.array([dL, dR], dtype=np.float64)
 
         pL_e, pR_e = float(self._pad_pressure_ema[0]), float(self._pad_pressure_ema[1])
-        dL_e, dR_e = float(self._pad_depth_ema[0]), float(self._pad_depth_ema[1])
+        if self.use_depth_logic:
+            dL_e, dR_e = float(self._pad_depth_ema[0]), float(self._pad_depth_ema[1])
 
         # per-finger pressed predicates
-        pressed_on_L = (pL_e >= self.grasp_pressure_on_kpa) and (dL_e >= self.grasp_depth_on)
-        pressed_on_R = (pR_e >= self.grasp_pressure_on_kpa) and (dR_e >= self.grasp_depth_on)
+        if self.use_depth_logic:
+            pressed_on_L = (pL_e >= self.grasp_pressure_on_kpa) and (dL_e >= self.grasp_depth_on)
+            pressed_on_R = (pR_e >= self.grasp_pressure_on_kpa) and (dR_e >= self.grasp_depth_on)
 
-        released_off_L = (pL_e <= self.grasp_pressure_off_kpa) or (dL_e <= self.grasp_depth_off)
-        released_off_R = (pR_e <= self.grasp_pressure_off_kpa) or (dR_e <= self.grasp_depth_off)
+            released_off_L = (pL_e <= self.grasp_pressure_off_kpa) or (dL_e <= self.grasp_depth_off)
+            released_off_R = (pR_e <= self.grasp_pressure_off_kpa) or (dR_e <= self.grasp_depth_off)
+        else:
+            pressed_on_L = (pL_e >= self.grasp_pressure_on_kpa)
+            pressed_on_R = (pR_e >= self.grasp_pressure_on_kpa)
+
+            released_off_L = (pL_e <= self.grasp_pressure_off_kpa) 
+            released_off_R = (pR_e <= self.grasp_pressure_off_kpa) 
+
 
         if not self._grasped:
             if pressed_on_L and pressed_on_R:
@@ -335,7 +351,8 @@ class TouchCubeEnvV5(gym.Env):
         self._grasp_on_count = 0
         self._grasp_off_count = 0
         self._pad_pressure_ema[:] = 0.0
-        self._pad_depth_ema[:] = 0.0
+        if self.use_depth_logic:
+            self._pad_depth_ema[:] = 0.0
 
     def _grip_aperture(self) -> float:
         l, r = self._tip_pos()
@@ -426,10 +443,13 @@ class TouchCubeEnvV5(gym.Env):
             dR = self._pad_penetration(self.pad_r_geom_id)
 
             press_def = max(0.0, self.grasp_pressure_on_kpa - min(pL, pR))  # kPa
-            depth_def = max(0.0, self.grasp_depth_on - min(dL, dR))        # m
+            if self.use_depth_logic:
+                depth_def = max(0.0, self.grasp_depth_on - min(dL, dR))        # m
 
-            # масштабируем depth_def до "метров" сопоставимых с расстояниями
-            return float(0.55 * np.linalg.norm(eef - cube) + 0.25 * tip_dist + 0.15 * (press_def / 10.0) + 0.05 * (depth_def / 0.002))
+                # масштабируем depth_def до "метров" сопоставимых с расстояниями
+                return float(0.55 * np.linalg.norm(eef - cube) + 0.25 * tip_dist + 0.15 * (press_def / 10.0) + 0.05 * (depth_def / 0.002))
+            else:
+                return float(0.55 * np.linalg.norm(eef - cube) + 0.25 * tip_dist + 2*0.15 * (press_def / 10.0))
 
         if self.stage == self.LIFT:
             # хотим поднять по z (как было), но только при реальном захвате
@@ -622,12 +642,14 @@ class TouchCubeEnvV5(gym.Env):
             "target": self.target_pos.copy(),
             "grasped": bool(self._grasped),
             "pad_pressure_kpa": tuple(map(float, self._pad_pressure_ema)),
-            "pad_depth_m": tuple(map(float, self._pad_depth_ema)),
+            
             "cube_bottom_z": float(self._cube_bottom_z()),
 
             "term": terminated,
             "trunc": truncated,
         }
+        if self.use_depth_logic:
+            info = info | {"pad_depth_m": tuple(map(float, self._pad_depth_ema)),}
         self.last_step_info = info
         self.last_reward_params = {}
 
@@ -639,9 +661,13 @@ class TouchCubeEnvV5(gym.Env):
             "_grasp_off_count": self._grasp_off_count,
             "_pad_pressure_ema_0": self._pad_pressure_ema[0],
             "_pad_pressure_ema_1": self._pad_pressure_ema[1],
-            "_pad_depth_ema_0": self._pad_depth_ema[0],
-            "_pad_depth_ema_1": self._pad_depth_ema[1]
+            "_grasped": self._grasped
         }
+        if self.use_depth_logic:
+            self.last_reward_components = self.last_reward_components | {
+                "_pad_depth_ema_0": self._pad_depth_ema[0],
+                "_pad_depth_ema_1": self._pad_depth_ema[1],
+            }
         return obs, reward, terminated, truncated, info
 
     def render(self):

@@ -2,31 +2,39 @@ import os
 import numpy as np
 from sb3_contrib import TQC
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, sync_envs_normalization
+from stable_baselines3 import HerReplayBuffer
 from stable_baselines3.common.monitor import Monitor
 
+from simple_gpt_env_her import TouchCubeEnvHer
 from simple_gpt_env import TouchCubeEnv
 from simple_gpt_env_v2 import TouchCubeEnvV2
 from simple_gpt_env_v3 import TouchCubeEnvV3
 from simple_gpt_env_v4 import TouchCubeEnvV4
 from simple_gpt_env_v5 import TouchCubeEnvV5
+from simple_gpt_env_v6 import TouchCubeEnvV6
 from soft_gating_env import TouchCubeSoftEnv
 from soft_gating_env_v2 import TouchCubeSoftEnvV2
 
 from video_callback import TimedTrajectoryVideoCallback
 from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
+from checkpoint_callback import PeriodicCheckpointCallback
 
+ENV_TYPE = "simple_hb"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_v2"
 #ENV_TYPE = "simple_v3"
-ENV_TYPE = "simple_v5"
+#ENV_TYPE = "simple_v5"
+#ENV_TYPE = "simple_v6"
 #ENV_TYPE = "soft_gating"
 #ENV_TYPE = "soft_gating_v2"
 
 #GRADIENT_STEPS_MODE = "classic"
 GRADIENT_STEPS_MODE = "adaptive"
 
-experiment_spec = "_cont"
-pretrained = "/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
+experiment_spec = ""
+pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
+
+USE_HER_BUFFER = True
 
 # ---------- env factory ----------
 def make_env(xml_path: str, seed: int = 0):
@@ -38,6 +46,8 @@ def make_env(xml_path: str, seed: int = 0):
         )
         if ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
+        if ENV_TYPE == "simple_hb":
+            env = TouchCubeEnvHer(**params)
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
@@ -49,12 +59,31 @@ def make_env(xml_path: str, seed: int = 0):
         elif ENV_TYPE == "simple_v5":
             params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wpads.xml"
             env = TouchCubeEnvV5(
+                grasp_pressure_on_kpa=12.0*0.5,
+                grasp_pressure_off_kpa=7.0*0.5,
+                grasp_depth_on=0.0015,
+                grasp_depth_off=0.0008,
+                transport_bottom_min_frac=0.10,
+                transport_bottom_max_frac=0.30,
+                use_depth_logic=False, 
+                  **params)
+        elif ENV_TYPE == "simple_v6":
+            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wpads.xml"
+            env = TouchCubeEnvV6(
                 grasp_pressure_on_kpa=12.0,
                 grasp_pressure_off_kpa=7.0,
                 grasp_depth_on=0.0015,
                 grasp_depth_off=0.0008,
                 transport_bottom_min_frac=0.10,
-                transport_bottom_max_frac=0.30, **params)
+                transport_bottom_max_frac=0.30,
+                
+                drop_penalty=0.5,
+                lost_grasp_metric_bias=1.5,
+                drop_far_dist=0.14,
+                drop_fall_vel_z=-0.05,
+                drop_table_z=0.003,                 
+                 
+                **params)
         elif ENV_TYPE == "soft_gating":
             env = TouchCubeSoftEnv(**params)
         elif ENV_TYPE == "soft_gating_v2":
@@ -73,8 +102,11 @@ if __name__ == "__main__":
     # ---- TRAIN ENV ----
     n_envs = 8
     train_env = DummyVecEnv([make_env(xml_path, seed=i) for i in range(n_envs)])
+    vec_norm_kwargs = {}
+    if USE_HER_BUFFER:
+        vec_norm_kwargs = dict(norm_obs_keys=["observation"],)
     if pretrained == "":
-        train_env = VecNormalize(train_env, norm_obs=True, norm_reward=False, clip_obs=10.0)
+        train_env = VecNormalize(train_env, norm_obs=True, norm_reward=False, clip_obs=10.0, **vec_norm_kwargs)
     else:
         train_env = VecNormalize.load(f"{pretrained}/vecnormalize.pkl", train_env)
         train_env.training = True
@@ -83,8 +115,10 @@ if __name__ == "__main__":
 
     # ---- EVAL ENV (1 env) for видео ----
     eval_env = DummyVecEnv([make_env(xml_path, seed=12345)])
-    eval_env = VecNormalize(eval_env, norm_obs=True, norm_reward=False, clip_obs=10.0, training=False)
+    eval_env = VecNormalize(eval_env, norm_obs=True, norm_reward=False, clip_obs=10.0, training=False, **vec_norm_kwargs)
 
+    sync_envs_normalization(train_env, eval_env)
+    
     save_dir = f"checkpoints/simple_gpt_vis/{ENV_TYPE}{experiment_spec}/"
 
     os.makedirs(save_dir, exist_ok=True)
@@ -92,7 +126,7 @@ if __name__ == "__main__":
     # callback: 1 trajectory every ~10 minutes
     video_cb = TimedTrajectoryVideoCallback(
         eval_env=eval_env,
-        video_dir=f"checkpoints/simple_gpt_vis/{ENV_TYPE}/videos",
+        video_dir=f"{save_dir}/videos",
         interval_sec=300,  # 5 min
         width=640,
         height=480,
@@ -100,7 +134,18 @@ if __name__ == "__main__":
         deterministic=True,
         verbose=1,
     )
-    trajectory_logger_cb = TrajectoryLoggerCallback(os.path.join(save_dir, "trajectories"), store_every=1)
+    trj_dir = os.path.join(save_dir, "trajectories")
+    os.system(f"""rm -rf "{trj_dir}" """)
+    trajectory_logger_cb = TrajectoryLoggerCallback(trj_dir, store_every=5*60)
+
+    checkpoint_cb = PeriodicCheckpointCallback(
+        base_save_dir=save_dir,            # будет создавать подпапки внутри save_dir
+        vecnormalize_env=train_env,        # важно: сохраняем vecnormalize.pkl
+        interval_sec=30 * 60,              # 30 минут
+        name_prefix="tqc_touch_cube",      # чтобы потом TQC.load(f"{pretrained}/tqc_touch_cube", ...)
+        tag_prefix=f"{ENV_TYPE}{experiment_spec}",
+        verbose=1,
+    )
 
     gamma=0.99
     if ENV_TYPE == "soft_gating_v2":
@@ -112,13 +157,26 @@ if __name__ == "__main__":
         gradient_steps = -1
     else:
         raise Exception()
+    
+    model_kwargs = {}
+    policy_type = "MlpPolicy"
+    if USE_HER_BUFFER:
+        policy_type = "MultiInputPolicy"
+        max_ep_len = 300
+        model_kwargs = model_kwargs | dict( 
+            learning_starts = max_ep_len * n_envs,
+            replay_buffer_class=HerReplayBuffer,
+            replay_buffer_kwargs=dict(n_sampled_goal=4, goal_selection_strategy="future", copy_info_dict=True,)
+            )
 
     if pretrained != "":
         print(f"Loading pretrained model from {pretrained}")
         model = TQC.load(f"{pretrained}/tqc_touch_cube", env=train_env)
+        rb_path = f"{pretrained}/replay_buffer.pkl"
+        model.load_replay_buffer(rb_path)
     else:
         model = TQC(
-            "MlpPolicy",
+            policy_type,
             train_env,
             learning_rate=3e-4,
             buffer_size=1_000_000,
@@ -130,10 +188,12 @@ if __name__ == "__main__":
             ent_coef="auto",
             policy_kwargs=dict(net_arch=[256, 256]),
             verbose=1,
+            **model_kwargs
         )
 
-    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb])
+    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb], reset_num_timesteps=False)
 
 
-    model.save(f"{save_dir}/tqc_touch_cube")
-    train_env.save(f"{save_dir}/vecnormalize.pkl")
+    # model.save(f"{save_dir}/tqc_touch_cube")
+    # model.save_replay_buffer(f"{save_dir}/replay_buffer.pkl")
+    # train_env.save(f"{save_dir}/vecnormalize.pkl")
