@@ -680,6 +680,9 @@ class TouchCubeEnvHerM(gym.Env):
             "stage_advanced": stage_advanced,
             "is_success": success,
             "target": self.target_pos.copy(),
+
+            "term": terminated,
+            "trunc": truncated,
         }
 
         self.last_step_info = info
