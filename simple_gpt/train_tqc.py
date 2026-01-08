@@ -5,7 +5,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, sync_env
 from stable_baselines3 import HerReplayBuffer
 from stable_baselines3.common.monitor import Monitor
 
-from simple_gpt_env_her import TouchCubeEnvHer
+from simple_gpt_env_her_m import TouchCubeEnvHerM
 from simple_gpt_env import TouchCubeEnv
 from simple_gpt_env_v2 import TouchCubeEnvV2
 from simple_gpt_env_v3 import TouchCubeEnvV3
@@ -47,7 +47,7 @@ def make_env(xml_path: str, seed: int = 0):
         if ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
         if ENV_TYPE == "simple_hb":
-            env = TouchCubeEnvHer(**params)
+            env = TouchCubeEnvHerM(**params)
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
