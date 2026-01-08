@@ -148,14 +148,6 @@ class TouchCubeEnvHerM(gym.Env):
         adr = self.model.jnt_dofadr[j_id]
         return float(self.data.qvel[adr])
 
-    # def _joint_qpos_full(self, j_id: int) -> float:
-    #     adr = self.model.jnt_qposadr[j_id]
-    #     return float(self.data.qpos[adr:adr + 7])
-
-    # def _joint_qvel_full(self, j_id: int) -> float:
-    #     adr = self.model.jnt_dofadr[j_id]
-    #     return float(self.data.qvel[adr:adr + 6])
-
     def _cube_free_qpos(self) -> np.ndarray:
         adr = self.model.jnt_qposadr[self.j_cube_free]
         return self.data.qpos[adr:adr + 7].copy()
@@ -176,11 +168,6 @@ class TouchCubeEnvHerM(gym.Env):
 
         return np.concatenate([pos, quat])  # (7,)
 
-    # def _eef_vel_world(self) -> np.ndarray:
-    #     sid = self.eef_site_id
-    #     v_lin = self.data.site_xvelp[sid].copy()  # (3,)
-    #     v_ang = self.data.site_xvelr[sid].copy()  # (3,)
-    #     return np.concatenate([v_lin, v_ang])     # (6,)
 
     def _eef_vel_world(self) -> np.ndarray:
         sid = self.eef_site_id
@@ -509,79 +496,6 @@ class TouchCubeEnvHerM(gym.Env):
         half = 0.5 * (self.ctrl_high - self.ctrl_low)
         return (mid + half * a).astype(np.float32)
 
-    # # ----------------- stage logic -----------------
-    # def _metric_for_stage(self) -> float:
-    #     cube = self._cube_pos()
-    #     eef = self._eef_pos()
-    #     tip_dist = self._grip_aperture()
-
-    #     if self.stage == self.REACH:
-    #         return float(np.linalg.norm(eef - cube))
-
-    #     if self.stage == self.GRASP:
-    #         # хотим: маленький tip_dist + куб около ладони
-    #         return float(0.7 * np.linalg.norm(eef - cube) + 0.3 * tip_dist)
-
-    #     if self.stage == self.LIFT:
-    #         # хотим поднять по z
-    #         return float(max(0.0, self.lift_z - cube[2]))
-
-    #     if self.stage == self.MOVE:
-    #         # хотим привести куб над целью (XY), сохраняя поднятие
-    #         dxy = np.linalg.norm(cube[:2] - self.target_pos[:2])
-    #         dz = max(0.0, self.lift_z - cube[2])
-    #         return float(dxy + 0.5 * dz)
-
-    #     if self.stage == self.PLACE:
-    #         # хотим опустить куб в цель (xy близко + z около place_z_tol)
-    #         dxy = np.linalg.norm(cube[:2] - self.target_pos[:2])
-    #         dz = abs(cube[2] - self.place_z_tol)
-    #         return float(dxy + 0.5 * dz)
-
-    #     if self.stage == self.RELEASE:
-    #         # хотим: раскрыть + стабильность
-    #         aperture = tip_dist
-    #         v = np.linalg.norm(self._cube_linvel())
-    #         return float(max(0.0, (0.10 - aperture)) + 0.5 * v)
-
-    #     return 0.0
-
-    # def _check_stage_done(self) -> bool:
-    #     cube = self._cube_pos()
-    #     eef = self._eef_pos()
-    #     tip_dist = self._grip_aperture()
-
-    #     contact_l = self._has_contact_with_cube(self.fing_l_tip_geom_id) or self._has_contact_with_cube(self.fing_l_leg_geom_id)
-    #     contact_r = self._has_contact_with_cube(self.fing_r_tip_geom_id) or self._has_contact_with_cube(self.fing_r_leg_geom_id)
-
-    #     if self.stage == self.REACH:
-    #         return np.linalg.norm(eef - cube) < self.reach_tol
-
-    #     if self.stage == self.GRASP:
-    #         # простое условие: есть контакты с обеих сторон и "челюсти" не слишком открыты
-    #         return (contact_l and contact_r and tip_dist < self.grip_close_tip_dist)
-
-    #     if self.stage == self.LIFT:
-    #         return cube[2] > self.lift_z
-
-    #     if self.stage == self.MOVE:
-    #         dxy = np.linalg.norm(cube[:2] - self.target_pos[:2])
-    #         return (dxy < self.move_tol_xy) and (cube[2] > self.lift_z * 0.8)
-
-    #     if self.stage == self.PLACE:
-    #         dxy = np.linalg.norm(cube[:2] - self.target_pos[:2])
-    #         v = np.linalg.norm(self._cube_linvel())
-    #         return (dxy < self.place_tol_xy) and (abs(cube[2] - self.place_z_tol) < 0.03) and (v < self.stable_vel)
-
-    #     if self.stage == self.RELEASE:
-    #         # раскрылись, контактов с кубом нет, куб стабилен в цели
-    #         dxy = np.linalg.norm(cube[:2] - self.target_pos[:2])
-    #         v = np.linalg.norm(self._cube_linvel())
-    #         no_contact = not (contact_l or contact_r)
-    #         opened = tip_dist > (self.grip_close_tip_dist + 0.02)
-    #         return (dxy < self.place_tol_xy) and no_contact and opened and (v < self.stable_vel)
-
-    #     return False
 
     # ----------------- gym api -----------------
     def reset(self, *, seed=None, options=None):
