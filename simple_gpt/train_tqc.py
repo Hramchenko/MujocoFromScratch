@@ -179,6 +179,8 @@ if __name__ == "__main__":
         rb_path = f"{pretrained}/replay_buffer.pkl"
         model.load_replay_buffer(rb_path)
     else:
+        #policy_kwargs = dict(net_arch=[256, 256])
+        policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
         model = TQC(
             policy_type,
             train_env,
@@ -190,7 +192,7 @@ if __name__ == "__main__":
             train_freq=1,
             gradient_steps=gradient_steps,
             ent_coef="auto",
-            policy_kwargs=dict(net_arch=[256, 256]),
+            policy_kwargs=policy_kwargs,
             verbose=1,
             **model_kwargs
         )
