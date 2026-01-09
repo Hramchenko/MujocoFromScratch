@@ -179,7 +179,7 @@ class TouchCubeEnvHerM(gym.Env):
         qvel = self.data.qvel.copy()
         v_lin = jacp @ qvel
         v_ang = jacr @ qvel
-        return np.concatenate([v_lin, v_ang])  # (6,)
+        return np.concatenate([v_ang, v_lin])  # (6,)
 
 
     def _eef_pos(self) -> np.ndarray:
@@ -255,6 +255,7 @@ class TouchCubeEnvHerM(gym.Env):
         aperture = np.array([self._grip_aperture()], dtype=np.float32)
 
         obs = np.concatenate([
+            self._stage_onehot(self.stage),
             qpos, qvel,
             aperture,
             cube_qpos, cube_qvel,
@@ -301,34 +302,45 @@ class TouchCubeEnvHerM(gym.Env):
         return np.concatenate(r, 0)
 
 
+    # def _desired_goal_raw_old(self) -> list[np.ndarray] | np.ndarray:
+    #     cube = self._cube_pos().astype(np.float32)
+    #     tip_dist = np.array([self.grip_close_tip_dist], dtype=np.float32)
+    #     vel = np.array([self.stable_vel], dtype=np.float32)
+    #     contact = np.array([1.0, 1.0], dtype=np.float32)
+    #     target = self.target_pos
+        
+    #     if self.stage == self.REACH:
+    #         pos = cube
+    #     elif self.stage == self.GRASP:
+    #         pos = cube
+    #         tip_dist = np.array([self.grip_close_tip_dist], dtype=np.float32)
+    #     elif self.stage == self.LIFT:
+    #         pos = cube.copy()
+    #         pos[2] = self.lift_z
+    #     elif self.stage == self.MOVE:
+    #         pos = target.copy()
+    #         pos[2] = self.lift_z 
+    #     elif self.stage == self.PLACE:
+    #         pos = target.copy()
+    #         pos[2] = self.place_z_tol
+    #     elif self.stage == self.RELEASE:
+    #         pos = target.copy()
+    #         pos[2] = self.place_z_tol
+    #         tip_dist = np.array([0.10], dtype=np.float32)
+    #     else:
+    #         raise Exception()
+    #     return [self._stage_onehot(self.RELEASE), pos, vel, contact, tip_dist, cube, target]
+
+
+
     def _desired_goal_raw(self) -> list[np.ndarray] | np.ndarray:
-        cube = self._cube_pos().astype(np.float32)
         tip_dist = np.array([self.grip_close_tip_dist], dtype=np.float32)
         vel = np.array([self.stable_vel], dtype=np.float32)
         contact = np.array([1.0, 1.0], dtype=np.float32)
-        target = self.target_pos
+        pos = target = self.target_pos
         
-        if self.stage == self.REACH:
-            pos = cube
-        elif self.stage == self.GRASP:
-            pos = cube
-            tip_dist = np.array([self.grip_close_tip_dist], dtype=np.float32)
-        elif self.stage == self.LIFT:
-            pos = cube.copy()
-            pos[2] = self.lift_z
-        elif self.stage == self.MOVE:
-            pos = target.copy()
-            pos[2] = self.lift_z 
-        elif self.stage == self.PLACE:
-            pos = target.copy()
-            pos[2] = self.place_z_tol
-        elif self.stage == self.RELEASE:
-            pos = target.copy()
-            pos[2] = self.place_z_tol
-            tip_dist = np.array([0.10], dtype=np.float32)
-        else:
-            raise Exception()
-        return [self._stage_onehot(self.RELEASE), pos, vel, contact, tip_dist, cube, target]
+        return [self._stage_onehot(self.RELEASE), pos, vel, contact, tip_dist, target, target]
+
 
 
     def _desired_goal(self) -> np.ndarray:
@@ -473,7 +485,10 @@ class TouchCubeEnvHerM(gym.Env):
 
     def _comp_reward(self, _a, _d, _info, stage, need_info = False):
         _metric, _achieved = self._compute_metric(_a, _d, stage)
-        _reward = (_info["prev_metric"] - _metric) * self.progress_scale - _info["action_penalty"]
+        _metric_prev = _info["prev_metric"]
+        #_metric_prev, _achieved_prev = self._compute_metric(_info["achieved_goal_prev"], _d, _info["stage_prev"])
+        _reward = (_metric_prev - _metric) * self.progress_scale - _info["action_penalty"]
+        #_reward = -_metric * self.progress_scale*1e-3 - _info["action_penalty"]
         if _achieved:
             _reward += self.stage_bonus[stage]
         if need_info:
@@ -540,6 +555,12 @@ class TouchCubeEnvHerM(gym.Env):
 
         achieved_goal = self._achieved_goal()
         desired_goal = self._desired_goal()
+
+        self.achieved_goal_prev = achieved_goal
+        self.stage_prev = self.stage
+
+        self.desired_goal = desired_goal
+
         metric, achieved = self._compute_metric(achieved_goal, desired_goal, self.stage)
         self.prev_metric = metric
 
@@ -558,6 +579,8 @@ class TouchCubeEnvHerM(gym.Env):
 
         info = {
             "prev_metric": self.prev_metric,
+            "achieved_goal_prev": self.achieved_goal_prev,
+            "stage_prev": self.stage_prev,
             "action_penalty": self.action_penalty * np.sum(np.square(action))
         }
         achieved_goal = self._achieved_goal()
@@ -608,7 +631,8 @@ class TouchCubeEnvHerM(gym.Env):
             "total": reward, "stage": self.stage,
         }
 
-
+        self.achieved_goal_prev = achieved_goal
+        self.stage_prev = self.stage
         return obs, reward, terminated, truncated, info
 
 
