@@ -155,6 +155,13 @@ if __name__ == "__main__":
         verbose=1,
     )
 
+    from stage_stats_callback import StageRunningPctCallback
+
+    stage_cb = StageRunningPctCallback(
+        stage_names=["reach", "grasp", "lift", "move", "place", "release"],
+        window_size=100,   # как ep_rew_mean обычно (по последним ~100 эпизодам)
+    )    
+
     gamma=0.99
     if ENV_TYPE == "soft_gating_v2":
         gamma = 0.99 # Важно совпадение с gamma средой
@@ -201,7 +208,7 @@ if __name__ == "__main__":
             **model_kwargs
         )
 
-    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb], reset_num_timesteps=False)
+    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb], reset_num_timesteps=False)
 
 
     # model.save(f"{save_dir}/tqc_touch_cube")
