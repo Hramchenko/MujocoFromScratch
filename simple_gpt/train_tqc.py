@@ -7,6 +7,7 @@ from stable_baselines3.common.monitor import Monitor
 
 from simple_gpt_env import TouchCubeEnv
 from simple_gpt_env_her_m import TouchCubeEnvHerM
+from simple_gpt_env_her_m2 import TouchCubeEnvHerM2
 from simple_gpt_env_ext import TouchCubeEnvExt
 from simple_gpt_env_v2 import TouchCubeEnvV2
 from simple_gpt_env_v3 import TouchCubeEnvV3
@@ -22,7 +23,8 @@ from checkpoint_callback import PeriodicCheckpointCallback
 
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
-ENV_TYPE = "simple_ext"
+ENV_TYPE = "simple_hb2"
+#ENV_TYPE = "simple_ext"
 #ENV_TYPE = "simple_v2"
 #ENV_TYPE = "simple_v3"
 #ENV_TYPE = "simple_v5"
@@ -36,7 +38,7 @@ GRADIENT_STEPS_MODE = "adaptive"
 experiment_spec = ""
 pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
 
-USE_HER_BUFFER = False
+USE_HER_BUFFER = True
 
 # ---------- env factory ----------
 def make_env(xml_path: str, seed: int = 0):
@@ -52,6 +54,8 @@ def make_env(xml_path: str, seed: int = 0):
             env = TouchCubeEnvExt(**params)            
         elif ENV_TYPE == "simple_hb":
             env = TouchCubeEnvHerM(**params)
+        elif ENV_TYPE == "simple_hb2":
+            env = TouchCubeEnvHerM(**params)            
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
@@ -179,8 +183,8 @@ if __name__ == "__main__":
         rb_path = f"{pretrained}/replay_buffer.pkl"
         model.load_replay_buffer(rb_path)
     else:
-        #policy_kwargs = dict(net_arch=[256, 256])
-        policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
+        policy_kwargs = dict(net_arch=[256, 256])
+        #policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
         model = TQC(
             policy_type,
             train_env,
