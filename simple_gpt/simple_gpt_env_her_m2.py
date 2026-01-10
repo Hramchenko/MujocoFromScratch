@@ -172,6 +172,31 @@ class TouchCubeEnvHerM2(gym.Env):
         v = self._cube_free_qvel()
         return v[3:6].copy()
 
+    def _eef_pose_world(self) -> np.ndarray:
+        sid = self.eef_site_id
+        pos = self.data.site_xpos[sid].copy()  # (3,)
+
+        # site_xmat: (9,) -> (3,3)
+        mat = self.data.site_xmat[sid].reshape(3, 3)
+
+        quat = np.zeros(4, dtype=np.float64)
+        mujoco.mju_mat2Quat(quat, mat.ravel())  # quat = [w, x, y, z] в MuJoCo
+
+        return np.concatenate([pos, quat])  # (7,)
+
+
+    def _eef_vel_world(self) -> np.ndarray:
+        sid = self.eef_site_id
+
+        jacp = np.zeros((3, self.model.nv), dtype=np.float64)
+        jacr = np.zeros((3, self.model.nv), dtype=np.float64)
+        mujoco.mj_jacSite(self.model, self.data, jacp, jacr, sid)
+
+        qvel = self.data.qvel.copy()
+        v_lin = jacp @ qvel
+        v_ang = jacr @ qvel
+        return np.concatenate([v_ang, v_lin])  # (6,)
+
     def _has_contact_with_cube(self, geom_id: int) -> bool:
         for i in range(self.data.ncon):
             c = self.data.contact[i]
@@ -319,6 +344,8 @@ class TouchCubeEnvHerM2(gym.Env):
                     cube = _cube
                 dist = np.linalg.norm(_eef - cube)
                 achieved = (dist < self.reach_tol)
+                # if achieved:
+                #     print("ok")
             elif stage == self.GRASP:
                 tip_dist = _a[self._TIP_DIST]
                 contact = _a[self._CONTACT: self._CONTACT + 2]
@@ -378,6 +405,8 @@ class TouchCubeEnvHerM2(gym.Env):
                 achieved = (dxy < self.place_tol_xy) and no_contact and opened and (vel < d_vel)
             if not achieved:
                 break
+            if achieved:
+                achieved = achieved and True
         return stage, achieved
 
 
@@ -385,25 +414,26 @@ class TouchCubeEnvHerM2(gym.Env):
         if (achieved_goal.ndim != 2) or (desired_goal.ndim != 2):
             raise Exception()
         result = []
+        # if achieved_goal.shape[0] > 1:
+        #     print("xxx")
         for i in range(achieved_goal.shape[0]):
             _a = achieved_goal[i]
             _d = desired_goal[i]
             _info = info[i]            
             stage = self._one_hot_to_stage(_a[self._STAGE_ONE_HOT: self._STAGE_ONE_HOT + self.STAGE_SIZE])
             stage_d = self._one_hot_to_stage(_d[self._STAGE_ONE_HOT: self._STAGE_ONE_HOT + self.STAGE_SIZE])
-            rew = self._comp_reward(_a, _d, _info, stage)
+            rew = self._comp_reward(_a, _d, _info, stage, stage_d)
             result.append(rew)
         result = np.array(result, dtype=np.float32)
         return result
 
     def _comp_reward(self, _a, _d, _info, stage_a, stage_d, need_info = False):
         _stage, _achieved = self._compute_metric(_a, _d, stage_a, stage_d, _info)
-        _reward = _info["action_penalty"]
         if _achieved:
-            _reward = 1
-        else:
             _reward = 0
-        _reward += _info["action_penalty"]
+        else:
+            _reward = -1
+        _reward += -0*_info["action_penalty"]
         if need_info:
             return _reward, _stage, _achieved
         return _reward
@@ -491,6 +521,9 @@ class TouchCubeEnvHerM2(gym.Env):
 
         # progress reward
         reward, self.stage, achieved = self._comp_reward(achieved_goal, self.desired_goal, info, self.stage, self.RELEASE, need_info=True)
+
+        if achieved:
+            print("achieved", self.stage)
 
         terminated = False
         success = (self.stage == self.RELEASE) and achieved

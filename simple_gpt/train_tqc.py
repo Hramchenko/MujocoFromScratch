@@ -55,7 +55,7 @@ def make_env(xml_path: str, seed: int = 0):
         elif ENV_TYPE == "simple_hb":
             env = TouchCubeEnvHerM(**params)
         elif ENV_TYPE == "simple_hb2":
-            env = TouchCubeEnvHerM(**params)            
+            env = TouchCubeEnvHerM2(**params)            
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
