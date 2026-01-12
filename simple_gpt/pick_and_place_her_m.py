@@ -82,7 +82,7 @@ class PickAndPlaceHerM(gym.Env):
 
             # максимальное приращение за один step() (подбирается)
             # для углов (рад) и для грипа (в единицах ctrlrange)
-            self.delta_max = np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
+            self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
 
         # SB3 обычно удобнее [-1,1] actions
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
