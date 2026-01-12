@@ -43,8 +43,9 @@ experiment_spec = ""
 pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
 
 USE_HER_BUFFER = True
-
+params_version = "V3"
 stage_version = "V1"
+
 
 if stage_version == "V0":
     stage_names=["reach", "grasp", "lift", "move", "place", "release"]
@@ -211,9 +212,14 @@ if __name__ == "__main__":
         rb_path = f"{pretrained}/replay_buffer.pkl"
         model.load_replay_buffer(rb_path)
     else:
-        #policy_kwargs = dict(net_arch=[256, 256])
-        policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
-        #policy_kwargs = dict(net_arch=[512, 512, 512], n_critics=5, n_quantiles=25)
+        if params_version == "V1":
+            policy_kwargs = dict(net_arch=[256, 256])
+        elif params_version == "V2":
+            policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
+        elif params_version == "V3":
+            policy_kwargs = dict(net_arch=[512, 512, 512], n_critics=5, n_quantiles=25)
+        else:
+            raise Exception()
         model = TQC(
             policy_type,
             train_env,
