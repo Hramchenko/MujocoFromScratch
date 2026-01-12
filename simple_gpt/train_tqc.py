@@ -23,7 +23,8 @@ from video_callback import TimedTrajectoryVideoCallback
 from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
 from checkpoint_callback import PeriodicCheckpointCallback
 
-ENV_TYPE = "pick_and_place_h"
+#ENV_TYPE = "pick_and_place_h"
+ENV_TYPE = "pick_and_place_h_dact"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
 #ENV_TYPE = "simple_hb2"
@@ -67,6 +68,9 @@ def make_env(xml_path: str, seed: int = 0):
         if ENV_TYPE == "pick_and_place_h":
             params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
             env = PickAndPlaceHerM(**params)        
+        if ENV_TYPE == "pick_and_place_h_dact":
+            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
+            env = PickAndPlaceHerM(use_delta_actions=True, **params)        
         elif ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
         elif ENV_TYPE == "simple_ext":

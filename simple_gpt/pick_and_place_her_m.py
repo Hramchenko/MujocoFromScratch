@@ -29,6 +29,7 @@ class PickAndPlaceHerM(gym.Env):
         max_steps: int = 300,
         seed: int | None = None,
         render_mode: str | None = None,
+        use_delta_actions = False,
     ):
         super().__init__()
         
@@ -37,6 +38,7 @@ class PickAndPlaceHerM(gym.Env):
         self.frame_skip = int(frame_skip)
         self.max_steps = int(max_steps)
         self.render_mode = render_mode
+        self.use_delta_actions = use_delta_actions
 
         self.rng = np.random.default_rng(seed)
 
@@ -73,6 +75,14 @@ class PickAndPlaceHerM(gym.Env):
         assert self.model.nu == 4, f"Expected nu=4, got {self.model.nu}"
         self.ctrl_low = self.model.actuator_ctrlrange[:, 0].copy()
         self.ctrl_high = self.model.actuator_ctrlrange[:, 1].copy()
+
+        if self.use_delta_actions:
+            # вместо/вместе с _scale_action
+            self.ctrl_target = np.zeros(4, dtype=np.float32)
+
+            # максимальное приращение за один step() (подбирается)
+            # для углов (рад) и для грипа (в единицах ctrlrange)
+            self.delta_max = np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
 
         # SB3 обычно удобнее [-1,1] actions
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
@@ -432,6 +442,18 @@ class PickAndPlaceHerM(gym.Env):
 
         mujoco.mj_forward(self.model, self.data)
 
+        if self.use_delta_actions:
+            # ctrl для position actuators обычно равен целевым joint position
+            self.ctrl_target = np.array([
+                self._joint_qpos(self.j_yaw),
+                self._joint_qpos(self.j_pitch),
+                self._joint_qpos(self.j_elbow),
+                self._joint_qpos(self.j_finger_l),
+            ], dtype=np.float32)
+
+            self.ctrl_target = np.clip(self.ctrl_target, self.ctrl_low, self.ctrl_high)
+            self.data.ctrl[:] = self.ctrl_target            
+
         self.stage = 0
         achieved_goal = self._achieved_goal()
         self.desired_goal = self._desired_goal()
@@ -448,17 +470,35 @@ class PickAndPlaceHerM(gym.Env):
     def step(self, action):
         self.steps += 1
 
-        ctrl = self._scale_action(np.asarray(action, dtype=np.float32))
-        self.data.ctrl[:] = ctrl
+        if not self.use_delta_actions:
+            ctrl = self._scale_action(np.asarray(action, dtype=np.float32))
+            self.data.ctrl[:] = ctrl
+            action_penalty = self.action_penalty * np.sum(np.square(action))
+        else:
+            a = np.asarray(action, dtype=np.float32)
+            a = np.clip(a, -1.0, 1.0)
+
+            delta = a * self.delta_max
+            #self.ctrl_target = np.clip(self.ctrl_target + delta, self.ctrl_low, self.ctrl_high)
+            alpha = 0.2
+            self.ctrl_target = (1-alpha)*self.ctrl_target + alpha*np.clip(self.ctrl_target + delta, self.ctrl_low, self.ctrl_high)
+
+
+            self.data.ctrl[:] = self.ctrl_target            
+
+            action_penalty = self.action_penalty * float(np.sum(delta**2))
 
         for _ in range(self.frame_skip):
             mujoco.mj_step(self.model, self.data)
+
+
+
 
         info = {
             "target": self.target_pos,
             "eef": self._eef_pos(),
             "cube": self._cube_pos(),            
-            "action_penalty": self.action_penalty * np.sum(np.square(action)),
+            "action_penalty": action_penalty,
             
         }
         achieved_goal = self._achieved_goal()
