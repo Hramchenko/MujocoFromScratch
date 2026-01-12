@@ -102,7 +102,7 @@ class PickAndPlaceHerM(gym.Env):
 
 
         # thresholds (подбираются, но эти обычно “заводятся”)
-        self.reach_tol = 0.07 #0.05
+        self.reach_tol = 0.05 #0.05
         self.grip_close_tip_dist = 0.075
         self.lift_z = 0.10
         self.move_tol_xy = 0.06
@@ -130,7 +130,7 @@ class PickAndPlaceHerM(gym.Env):
             if a != d:
                 raise Exception()
 
-        self._POS, = a_offsets
+        self._POS, self._VEL = a_offsets
 
     # ----------------- helpers -----------------
     def _joint_qpos(self, j_id: int) -> float:
@@ -261,7 +261,8 @@ class PickAndPlaceHerM(gym.Env):
     def _achieved_goal_raw(self) -> list[np.ndarray]:
         """Achieved goal includes current stage (as requested) + state features needed for dense HER reward."""
         cube = self._cube_pos().astype(np.float32)
-        return [cube]
+        vel = np.array([np.linalg.norm(self._cube_linvel())], dtype=np.float32)
+        return [cube, vel]
 
 
     def _achieved_goal(self) -> np.ndarray:
@@ -270,7 +271,7 @@ class PickAndPlaceHerM(gym.Env):
 
 
     def _desired_goal_raw(self) -> list[np.ndarray] | np.ndarray:
-        return [self.target_pos.copy()]
+        return [self.target_pos.copy(), np.array([0], dtype=np.float32)]
 
 
     def _desired_goal(self) -> np.ndarray:
@@ -293,8 +294,23 @@ class PickAndPlaceHerM(gym.Env):
 
         _a_cube = _a[self._POS: self._POS + 3]
         _d_cube = _d[self._POS: self._POS + 3]
+        #dist = np.linalg.norm(_a_cube - _d_cube)
+        #achieved = (dist < self.reach_tol)
+
+        vel = _a[self._VEL]
+        # d_vel = _d[self._VEL]
+
+        # dst_xy = _d_cube[: 2]
+        # dst_z = _d_cube[2]
+        
+        # dxy = np.linalg.norm(_a_cube[:2] - dst_xy)
+        # dz = max(_a_cube[2] - dst_z, 0)
+        # achieved = (dxy < self.place_tol_xy) and (dz < 0.03) and (vel < self.stable_vel) #(vel - d_vel < self.stable_vel)
+
         dist = np.linalg.norm(_a_cube - _d_cube)
-        achieved = (dist < self.reach_tol)
+        achieved = (dist < self.reach_tol) and (vel < self.stable_vel)
+
+
         if achieved:
             stage = 1
         else:
@@ -360,10 +376,32 @@ class PickAndPlaceHerM(gym.Env):
             adr = self.model.jnt_qposadr[j_id]
             self.data.qpos[adr] = val
 
-        set_joint(self.j_yaw, self.rng.uniform(-0.2, 0.2))
-        set_joint(self.j_pitch, self.rng.uniform(-0.2, 0.2))
-        set_joint(self.j_elbow, self.rng.uniform(-0.2, 0.2))
+        # set_joint(self.j_yaw, self.rng.uniform(-0.2, 0.2))
+        # set_joint(self.j_pitch, self.rng.uniform(-0.2, 0.2))
+        # set_joint(self.j_elbow, self.rng.uniform(-0.2, 0.2))
+        set_joint(self.j_yaw, 0)
+        set_joint(self.j_pitch, -1.17)
+        set_joint(self.j_elbow, 1.73)
         set_joint(self.j_finger_l, 0.35)  # старт: чуть более открыто
+
+        # # --- cube random start (on floor area) ---
+        # cube_adr = self.model.jnt_qposadr[self.j_cube_free]
+        # x = self.rng.uniform(0.32, 0.48)
+        # y = self.rng.uniform(-0.10, 0.10)
+        # z = 0.05
+        # self.data.qpos[cube_adr:cube_adr + 3] = np.array([x, y, z], dtype=np.float64)
+        # # quat identity (w,x,y,z)
+        # self.data.qpos[cube_adr + 3:cube_adr + 7] = np.array([1, 0, 0, 0], dtype=np.float64)
+        # # zero velocities
+        # cube_dof = self.model.jnt_dofadr[self.j_cube_free]
+        # self.data.qvel[cube_dof:cube_dof + 6] = 0.0
+
+        # # --- target on floor (can randomize) ---
+        # tx = self.rng.uniform(0.28, 0.55)
+        # ty = self.rng.uniform(-0.18, 0.18)
+        # tz = self.place_z_tol #+ self.rng.uniform(0, 0.5)
+
+
 
         # --- cube random start (on floor area) ---
         cube_adr = self.model.jnt_qposadr[self.j_cube_free]
@@ -371,16 +409,38 @@ class PickAndPlaceHerM(gym.Env):
         y = self.rng.uniform(-0.10, 0.10)
         z = 0.05
         self.data.qpos[cube_adr:cube_adr + 3] = np.array([x, y, z], dtype=np.float64)
-        # quat identity (w,x,y,z)
         self.data.qpos[cube_adr + 3:cube_adr + 7] = np.array([1, 0, 0, 0], dtype=np.float64)
-        # zero velocities
+
         cube_dof = self.model.jnt_dofadr[self.j_cube_free]
         self.data.qvel[cube_dof:cube_dof + 6] = 0.0
 
         # --- target on floor (can randomize) ---
-        tx = self.rng.uniform(0.28, 0.55)
-        ty = self.rng.uniform(-0.18, 0.18)
-        tz = self.place_z_tol + self.rng.uniform(0, 0.5)
+        cube_xy = np.array([x, y], dtype=np.float32)
+
+        # Минимальная дистанция, чтобы эпизоды не стартовали "уже решёнными"
+        # (подбери под себя; важно чтобы было заметно больше place_tol_xy=0.05)
+        min_sep = max(3.0 * self.place_tol_xy, 0.12)
+
+        tx_low, tx_high = 0.28, 0.55
+        ty_low, ty_high = -0.18, 0.18
+
+        for _ in range(100):
+            tx = self.rng.uniform(tx_low, tx_high)
+            ty = self.rng.uniform(ty_low, ty_high)
+            if np.linalg.norm(np.array([tx, ty], dtype=np.float32) - cube_xy) >= min_sep:
+                break
+        else:
+            # fallback: если вдруг 100 раз не повезло — сдвигаем цель от куба
+            tx = float(np.clip(x + min_sep, tx_low, tx_high))
+            ty = float(np.clip(y,         ty_low, ty_high))
+
+        tz = self.place_z_tol
+        self.target_pos = np.array([tx, ty, tz], dtype=np.float32)
+        self.data.mocap_pos[self.target_mocap_id] = self.target_pos
+
+
+
+        
         self.target_pos = np.array([tx, ty, tz], dtype=np.float32)
         self.data.mocap_pos[self.target_mocap_id] = self.target_pos
 
