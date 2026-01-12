@@ -5,9 +5,11 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, sync_env
 from stable_baselines3 import HerReplayBuffer
 from stable_baselines3.common.monitor import Monitor
 
+from pick_and_place_her_m import PickAndPlaceHerM
 from simple_gpt_env import TouchCubeEnv
 from simple_gpt_env_her_m import TouchCubeEnvHerM
 from simple_gpt_env_her_m2 import TouchCubeEnvHerM2
+from simple_gpt_env_her_m3 import TouchCubeEnvHerM3
 from simple_gpt_env_ext import TouchCubeEnvExt
 from simple_gpt_env_v2 import TouchCubeEnvV2
 from simple_gpt_env_v3 import TouchCubeEnvV3
@@ -21,9 +23,11 @@ from video_callback import TimedTrajectoryVideoCallback
 from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
 from checkpoint_callback import PeriodicCheckpointCallback
 
+ENV_TYPE = "pick_and_place_h"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
-ENV_TYPE = "simple_hb2"
+#ENV_TYPE = "simple_hb2"
+#ENV_TYPE = "simple_hb3"
 #ENV_TYPE = "simple_ext"
 #ENV_TYPE = "simple_v2"
 #ENV_TYPE = "simple_v3"
@@ -40,6 +44,16 @@ pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gp
 
 USE_HER_BUFFER = True
 
+stage_version = "V1"
+
+if stage_version == "V0":
+    stage_names=["reach", "grasp", "lift", "move", "place", "release"]
+elif stage_version == "V1":
+    stage_names = ["start", "end"]
+else:
+    raise Exception()
+
+
 # ---------- env factory ----------
 def make_env(xml_path: str, seed: int = 0):
     def _thunk():
@@ -48,7 +62,11 @@ def make_env(xml_path: str, seed: int = 0):
             frame_skip=10,
             max_steps=300,            
         )
-        if ENV_TYPE == "simple":
+        
+        if ENV_TYPE == "pick_and_place_h":
+            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
+            env = PickAndPlaceHerM(**params)        
+        elif ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
         elif ENV_TYPE == "simple_ext":
             env = TouchCubeEnvExt(**params)            
@@ -56,6 +74,8 @@ def make_env(xml_path: str, seed: int = 0):
             env = TouchCubeEnvHerM(**params)
         elif ENV_TYPE == "simple_hb2":
             env = TouchCubeEnvHerM2(**params)            
+        elif ENV_TYPE == "simple_hb3":
+            env = TouchCubeEnvHerM3(**params)   
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
@@ -99,6 +119,7 @@ def make_env(xml_path: str, seed: int = 0):
         else:
             raise Exception()
         env = Monitor(env)
+        env.stage_names = stage_names
         env.reset(seed=seed)
         return env
     return _thunk
@@ -149,7 +170,7 @@ if __name__ == "__main__":
     checkpoint_cb = PeriodicCheckpointCallback(
         base_save_dir=save_dir,            # будет создавать подпапки внутри save_dir
         vecnormalize_env=train_env,        # важно: сохраняем vecnormalize.pkl
-        interval_sec=30 * 60,              # 30 минут
+        interval_sec=60 * 60,              # 60 минут
         name_prefix="tqc_touch_cube",      # чтобы потом TQC.load(f"{pretrained}/tqc_touch_cube", ...)
         tag_prefix=f"{ENV_TYPE}{experiment_spec}",
         verbose=1,
@@ -158,7 +179,7 @@ if __name__ == "__main__":
     from stage_stats_callback import StageRunningPctCallback
 
     stage_cb = StageRunningPctCallback(
-        stage_names=["reach", "grasp", "lift", "move", "place", "release"],
+        stage_names=stage_names,
         window_size=100,   # как ep_rew_mean обычно (по последним ~100 эпизодам)
     )    
 
@@ -190,8 +211,9 @@ if __name__ == "__main__":
         rb_path = f"{pretrained}/replay_buffer.pkl"
         model.load_replay_buffer(rb_path)
     else:
-        policy_kwargs = dict(net_arch=[256, 256])
-        #policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
+        #policy_kwargs = dict(net_arch=[256, 256])
+        policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
+        #policy_kwargs = dict(net_arch=[512, 512, 512], n_critics=5, n_quantiles=25)
         model = TQC(
             policy_type,
             train_env,
