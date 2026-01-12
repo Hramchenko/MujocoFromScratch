@@ -83,7 +83,7 @@ class TrajectoryLoggerCallback(BaseCallback):
             "env_idx": env_idx,
             "episode_id": self._ep_id[env_idx],
             "T": len(snaps),
-            "last_step_info": last_step_info
+            #"last_step_info": last_step_info
         }
         if not (last_step_info["term"] or last_step_info["trunc"]):
             raise Exception()
