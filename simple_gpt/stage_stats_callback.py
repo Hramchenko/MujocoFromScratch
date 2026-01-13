@@ -66,7 +66,7 @@ class StatsPrintingCallback(BaseCallback):
             
         for k in self._stage_buf:
             if len(self._stage_buf[k]) > 0:
-                arr = np.asarray(self._stage_buf[k], dtype=np.int64)
-                self.logger.record(f"{k}", f"{arr.mean()}({arr.std()})")
+                arr = np.asarray(self._stage_buf[k], dtype=np.float32)
+                self.logger.record(f"{k}", f"{arr.mean():.3e}±{2*arr.std()/abs(arr.mean()):.2f}%")
 
         return True
