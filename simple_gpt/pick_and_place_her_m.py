@@ -84,7 +84,12 @@ class PickAndPlaceHerM(gym.Env):
 
             # максимальное приращение за один step() (подбирается)
             # для углов (рад) и для грипа (в единицах ctrlrange)
-            self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
+            if self.task == "place":
+                self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
+            elif self.task == "lift":
+                self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
+            else:
+                raise Exception()
 
         # SB3 обычно удобнее [-1,1] actions
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
@@ -449,7 +454,7 @@ class PickAndPlaceHerM(gym.Env):
             tx = x
             ty = y
             a = 1*0.03
-            b = 0.1*3
+            b = a + 0.03 #0.1*3
             tz = self.place_z_tol + z + self.rng.uniform(a, b)
             self.rng
         else:
@@ -532,9 +537,16 @@ class PickAndPlaceHerM(gym.Env):
         if success:
             terminated = True
 
-        self.max_z = max(self.max_z, self._cube_pos()[2])    
+        cube_pos = self._cube_pos()
+        self.max_z = max(self.max_z, cube_pos[2])    
 
         truncated = (self.steps >= self.max_steps)
+
+        if self.task == "lift":
+            dist_xy = np.linalg.norm(cube_pos[:2]-self.target_pos[:2])        
+            if dist_xy > 1.2*self.place_tol_xy:
+                terminated = True            
+
 
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = info | {
