@@ -37,3 +37,36 @@ class StageRunningPctCallback(BaseCallback):
             self.logger.record("rollout/stage_window", len(self._stage_buf))
 
         return True
+
+
+class StatsPrintingCallback(BaseCallback):
+    """
+    Бегущее среднее (по окну из последних N эпизодов) процентов эпизодов,
+    завершившихся на каждой стадии.
+    """
+    def __init__(self, window_size=100, verbose=0):
+        super().__init__(verbose)
+        self.window_size = int(window_size)
+        self._stage_buf = {}
+
+    def _on_step(self) -> bool:
+        infos = self.locals.get("infos", [])
+        dones = self.locals.get("dones", [])
+
+        # VecEnv: по одному info/done на каждую параллельную среду
+        for info, done in zip(infos, dones):
+            if not done:
+                continue
+            for k in info:
+                if k.startswith("stats/"):
+                    if k not in self._stage_buf:
+                        self._stage_buf[k] = deque(maxlen=self.window_size)
+                    val = float(info[k])
+                    self._stage_buf[k].append(val)
+            
+        for k in self._stage_buf:
+            if len(self._stage_buf[k]) > 0:
+                arr = np.asarray(self._stage_buf[k], dtype=np.int64)
+                self.logger.record(f"{k}", f"{arr.mean()}({arr.std()})")
+
+        return True

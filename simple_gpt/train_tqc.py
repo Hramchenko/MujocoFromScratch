@@ -24,7 +24,8 @@ from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
 from checkpoint_callback import PeriodicCheckpointCallback
 
 #ENV_TYPE = "pick_and_place_h"
-ENV_TYPE = "pick_and_place_h_dact"
+#ENV_TYPE = "pick_and_place_h_dact"
+ENV_TYPE = "pick_and_place_lift"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
 #ENV_TYPE = "simple_hb2"
@@ -67,10 +68,13 @@ def make_env(xml_path: str, seed: int = 0):
         
         if ENV_TYPE == "pick_and_place_h":
             params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
-            env = PickAndPlaceHerM(**params)        
-        if ENV_TYPE == "pick_and_place_h_dact":
+            env = PickAndPlaceHerM(**params)  
+        elif ENV_TYPE == "pick_and_place_h_dact":
             params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
             env = PickAndPlaceHerM(use_delta_actions=True, **params)        
+        elif ENV_TYPE == "pick_and_place_lift":
+            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
+            env = PickAndPlaceHerM(use_delta_actions=True, task="lift", **params)                    
         elif ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
         elif ENV_TYPE == "simple_ext":
@@ -181,12 +185,13 @@ if __name__ == "__main__":
         verbose=1,
     )
 
-    from stage_stats_callback import StageRunningPctCallback
+    from stage_stats_callback import StageRunningPctCallback, StatsPrintingCallback
 
     stage_cb = StageRunningPctCallback(
         stage_names=stage_names,
         window_size=100,   # как ep_rew_mean обычно (по последним ~100 эпизодам)
-    )    
+    )
+    stats_cb = StatsPrintingCallback(window_size=100)   
 
     gamma=0.99
     if ENV_TYPE == "soft_gating_v2":
@@ -240,7 +245,7 @@ if __name__ == "__main__":
             **model_kwargs
         )
 
-    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb], reset_num_timesteps=False)
+    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb], reset_num_timesteps=False)
 
 
     # model.save(f"{save_dir}/tqc_touch_cube")

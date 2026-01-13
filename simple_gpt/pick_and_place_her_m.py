@@ -30,6 +30,7 @@ class PickAndPlaceHerM(gym.Env):
         seed: int | None = None,
         render_mode: str | None = None,
         use_delta_actions = False,
+        task = "place"
     ):
         super().__init__()
         
@@ -39,6 +40,7 @@ class PickAndPlaceHerM(gym.Env):
         self.max_steps = int(max_steps)
         self.render_mode = render_mode
         self.use_delta_actions = use_delta_actions
+        self.task = task
 
         self.rng = np.random.default_rng(seed)
 
@@ -411,7 +413,12 @@ class PickAndPlaceHerM(gym.Env):
         x = float(np.clip(x, 0.32, 0.48))
         y = float(np.clip(y, -0.10, 0.10))
 
-        z = 0.05
+        if self.task == "place":
+            z = 0.05
+        elif self.task == "lift":
+            z = 0.005
+        else:
+            raise Exception()
         self.data.qpos[cube_adr:cube_adr + 3] = np.array([x, y, z], dtype=np.float64)
         self.data.qpos[cube_adr + 3:cube_adr + 7] = np.array([1, 0, 0, 0], dtype=np.float64)
 
@@ -424,19 +431,29 @@ class PickAndPlaceHerM(gym.Env):
         # можно сделать чуть мягче, чем 0.12, чтобы задача была проходимее
         min_sep = max(2.0 * self.place_tol_xy, 0.08)
 
-        tx_low, tx_high = 0.28, 0.55
-        ty_low, ty_high = -0.18, 0.18
+        if self.task == "place":
+            tx_low, tx_high = 0.28, 0.55
+            ty_low, ty_high = -0.18, 0.18
 
-        for _ in range(200):
-            tx = self.rng.uniform(tx_low, tx_high)
-            ty = self.rng.uniform(ty_low, ty_high)
-            if np.linalg.norm(np.array([tx, ty], dtype=np.float32) - cube_xy) >= min_sep:
-                break
+            for _ in range(200):
+                tx = self.rng.uniform(tx_low, tx_high)
+                ty = self.rng.uniform(ty_low, ty_high)
+                if np.linalg.norm(np.array([tx, ty], dtype=np.float32) - cube_xy) >= min_sep:
+                    break
+            else:
+                tx = float(np.clip(x + min_sep, tx_low, tx_high))
+                ty = float(np.clip(y,         ty_low, ty_high))
+
+            tz = self.place_z_tol
+        elif self.task == "lift":
+            tx = x
+            ty = y
+            a = 1*0.03
+            b = 0.1*3
+            tz = self.place_z_tol + z + self.rng.uniform(a, b)
+            self.rng
         else:
-            tx = float(np.clip(x + min_sep, tx_low, tx_high))
-            ty = float(np.clip(y,         ty_low, ty_high))
-
-        tz = self.place_z_tol
+            raise Exception()
         self.target_pos = np.array([tx, ty, tz], dtype=np.float32)
         self.data.mocap_pos[self.target_mocap_id] = self.target_pos
 
@@ -458,8 +475,12 @@ class PickAndPlaceHerM(gym.Env):
         achieved_goal = self._achieved_goal()
         self.desired_goal = self._desired_goal()
 
+        self.max_z = self._cube_pos()[2]
+
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = {"stage": self.stage, "is_success": False, "target": self.target_pos.copy()}
+
+       
         return obs, info
 
 
@@ -511,6 +532,8 @@ class PickAndPlaceHerM(gym.Env):
         if success:
             terminated = True
 
+        self.max_z = max(self.max_z, self._cube_pos()[2])    
+
         truncated = (self.steps >= self.max_steps)
 
         obs = self._obs_dict(achieved_goal, self.desired_goal)
@@ -520,6 +543,7 @@ class PickAndPlaceHerM(gym.Env):
             "target": self.target_pos.copy(),
             "term": terminated,
             "trunc": truncated,
+            "stats/max_z": self.max_z
         }
 
         self.last_step_info = info
