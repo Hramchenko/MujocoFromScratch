@@ -327,8 +327,8 @@ class PickAndPlaceHerM(gym.Env):
         # achieved = (dist < self.reach_tol) and (vel < self.stable_vel)
 
 
-        dist_xy = np.linalg.norm(_a[:2]-_d[:2])
-        dist_z  = abs(_a[2]-_d[2])
+        dist_xy = np.linalg.norm(_a_cube[:2]-_d_cube[:2])
+        dist_z  = abs(_a_cube[2]-_d_cube[2])
         achieved = (dist_xy < self.place_tol_xy) and (dist_z < 0.05) #and (vel < self.stable_vel)  # или без Z на старте
 
 
@@ -362,6 +362,40 @@ class PickAndPlaceHerM(gym.Env):
         else:
             _reward = -1
         _reward += -0*_info["action_penalty"]
+
+
+
+        # shaping: приблизиться рукой к кубу
+        dist_eef = np.linalg.norm(_info["eef"] - _info["cube"])
+        dist_w = 1
+        if dist_eef < self.cube_half_z*3:
+            dist_w = 0.3
+        _reward += 0.2 * dist_w * (-dist_eef)   # маленький коэффициент
+
+        # shaping: бонус за "двумя пальцами коснулся"
+        if _info["contact_l"] and _info["contact_r"]:
+            _reward += 0.2
+
+        # shaping: поощрять рост Z куба (lift)
+        if self.task == "lift":
+            z_shaping = 0.5 * np.clip(_info["cube"][2] - self.cube_half_z, 0.0, 0.30) / 0.10
+            _reward += z_shaping
+
+
+        ap = _info["aperture"]
+
+        close_thr = self.grip_close_tip_dist  # у тебя уже есть :contentReference[oaicite:5]{index=5}
+        near_cube = np.linalg.norm(_info["eef"] - _info["cube"]) < self.reach_tol
+
+        # бонус за "закрыт" только рядом с кубом (помогает lift)
+        if near_cube:
+            _reward += 0.2 * np.clip((close_thr - ap) / close_thr, 0.0, 1.0)
+
+        # бонус за "открыт" только в зоне цели (помогает release в place)
+        in_goal_xy = np.linalg.norm(_info["cube"][:2] - _info["target"][:2]) < self.place_tol_xy
+        if in_goal_xy:
+            _reward += 0.2 * np.clip((ap - close_thr) / close_thr, 0.0, 1.0)            
+        
         if need_info:
             return _reward, _stage, _achieved
         return _reward
@@ -421,7 +455,8 @@ class PickAndPlaceHerM(gym.Env):
         if self.task == "place":
             z = 0.05
         elif self.task == "lift":
-            z = 0.005
+            self.cube_half_z = float(self.model.geom_size[self.cube_geom_id][2])/2  # для box это half-height
+            z = self.cube_half_z + 1e-3
         else:
             raise Exception()
         self.data.qpos[cube_adr:cube_adr + 3] = np.array([x, y, z], dtype=np.float64)
@@ -453,10 +488,7 @@ class PickAndPlaceHerM(gym.Env):
         elif self.task == "lift":
             tx = x
             ty = y
-            a = 1*0.03
-            b = a + 0.03 #0.1*3
-            tz = self.place_z_tol + z + self.rng.uniform(a, b)
-            self.rng
+            tz = z + self.rng.uniform(0.1, 0.5)
         else:
             raise Exception()
         self.target_pos = np.array([tx, ty, tz], dtype=np.float32)
@@ -527,6 +559,13 @@ class PickAndPlaceHerM(gym.Env):
             "action_penalty": action_penalty,
             
         }
+
+        info = info | {
+            "contact_l": self._has_contact_with_cube(self.fing_l_tip_geom_id),
+            "contact_r": self._has_contact_with_cube(self.fing_r_tip_geom_id),
+            "aperture": self._grip_aperture(),
+        }  
+
         achieved_goal = self._achieved_goal()
 
         # progress reward
@@ -544,7 +583,7 @@ class PickAndPlaceHerM(gym.Env):
 
         if self.task == "lift":
             dist_xy = np.linalg.norm(cube_pos[:2]-self.target_pos[:2])        
-            if dist_xy > 1.2*self.place_tol_xy:
+            if dist_xy > 0.20: #1.2*self.place_tol_xy:
                 terminated = True            
 
 
@@ -557,6 +596,8 @@ class PickAndPlaceHerM(gym.Env):
             "trunc": truncated,
             "stats/max_z": self.max_z
         }
+
+          
 
         self.last_step_info = info
         self.last_reward_params = {}
