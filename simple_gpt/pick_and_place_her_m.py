@@ -605,6 +605,7 @@ class PickAndPlaceHerM(gym.Env):
         self.last_reward_components = {
             "total": reward, "stage": self.stage,
         }
+        #print("rew", reward)
 
         return obs, reward, terminated, truncated, info
 
