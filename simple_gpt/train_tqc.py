@@ -24,6 +24,8 @@ from video_callback import TimedTrajectoryVideoCallback
 from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
 from checkpoint_callback import PeriodicCheckpointCallback
 
+from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
+
 #ENV_TYPE = "pick_and_place_h"
 #ENV_TYPE = "pick_and_place_h_dact"
 #ENV_TYPE = "pick_and_place_lift"
@@ -46,7 +48,11 @@ GRADIENT_STEPS_MODE = "adaptive"
 experiment_spec = ""
 pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
 
-USE_HER_BUFFER = True
+#BUFFER_TYPE = "none"
+#BUFFER_TYPE = "her"
+BUFFER_TYPE = "stage_her"
+
+
 params_version = "V3"
 stage_version = "V0"
 
@@ -145,7 +151,7 @@ if __name__ == "__main__":
     n_envs = 8
     train_env = DummyVecEnv([make_env(xml_path, seed=i) for i in range(n_envs)])
     vec_norm_kwargs = {}
-    if USE_HER_BUFFER:
+    if BUFFER_TYPE != "none":
         vec_norm_kwargs = dict(norm_obs_keys=["observation"],)
     if pretrained == "":
         train_env = VecNormalize(train_env, norm_obs=True, norm_reward=False, clip_obs=10.0, **vec_norm_kwargs)
@@ -210,7 +216,7 @@ if __name__ == "__main__":
     
     model_kwargs = {}
     policy_type = "MlpPolicy"
-    if USE_HER_BUFFER:
+    if BUFFER_TYPE == "her":
         policy_type = "MultiInputPolicy"
         max_ep_len = 300
         model_kwargs = model_kwargs | dict( 
@@ -218,6 +224,26 @@ if __name__ == "__main__":
             replay_buffer_class=HerReplayBuffer,
             replay_buffer_kwargs=dict(n_sampled_goal=4, goal_selection_strategy="future", copy_info_dict=True,)
             )
+    elif BUFFER_TYPE == "stage_her":
+        policy_type = "MultiInputPolicy"
+        max_ep_len = 300            
+        model_kwargs = model_kwargs | dict(
+            learning_starts = max_ep_len * n_envs,
+            replay_buffer_class=StageHerReplayBuffer,
+            replay_buffer_kwargs=dict( 
+                copy_info_dict=True,               
+                n_sampled_goal=8,
+                goal_selection_strategy="future",
+                extract_stage_function=make_extract_stage_function(stage_encoding="onehot", stage_slice=(0, len(stage_names))),              # где лежит stage, если scalar
+                stage_filter="same",  # "none" | "same" | "same_or_future"
+                max_resample_attempts=10,
+                # relabel_mask=...,          # опционально
+            ),                
+        )
+    elif BUFFER_TYPE == "none":
+        pass
+    else:
+        raise Exception()
 
     if pretrained != "":
         print(f"Loading pretrained model from {pretrained}")
