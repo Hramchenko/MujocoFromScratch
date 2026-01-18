@@ -10,6 +10,7 @@ from simple_gpt_env import TouchCubeEnv
 from simple_gpt_env_her_m import TouchCubeEnvHerM
 from simple_gpt_env_her_m2 import TouchCubeEnvHerM2
 from simple_gpt_env_her_m3 import TouchCubeEnvHerM3
+from simple_gpt_env_her_m4 import TouchCubeEnvHerM4
 from simple_gpt_env_ext import TouchCubeEnvExt
 from simple_gpt_env_v2 import TouchCubeEnvV2
 from simple_gpt_env_v3 import TouchCubeEnvV3
@@ -25,11 +26,12 @@ from checkpoint_callback import PeriodicCheckpointCallback
 
 #ENV_TYPE = "pick_and_place_h"
 #ENV_TYPE = "pick_and_place_h_dact"
-ENV_TYPE = "pick_and_place_lift"
+#ENV_TYPE = "pick_and_place_lift"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
 #ENV_TYPE = "simple_hb2"
 #ENV_TYPE = "simple_hb3"
+ENV_TYPE = "simple_hb4"
 #ENV_TYPE = "simple_ext"
 #ENV_TYPE = "simple_v2"
 #ENV_TYPE = "simple_v3"
@@ -46,7 +48,7 @@ pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gp
 
 USE_HER_BUFFER = True
 params_version = "V3"
-stage_version = "V1"
+stage_version = "V0"
 
 
 if stage_version == "V0":
@@ -85,6 +87,8 @@ def make_env(xml_path: str, seed: int = 0):
             env = TouchCubeEnvHerM2(**params)            
         elif ENV_TYPE == "simple_hb3":
             env = TouchCubeEnvHerM3(**params)   
+        elif ENV_TYPE == "simple_hb4":
+            env = TouchCubeEnvHerM4(**params)               
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
