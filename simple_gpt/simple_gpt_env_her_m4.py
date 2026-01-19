@@ -29,6 +29,8 @@ class TouchCubeEnvHerM4(gym.Env):
         max_steps: int = 300,
         seed: int | None = None,
         render_mode: str | None = None,
+        last_stage = RELEASE,
+        sparse = False
     ):
         super().__init__()
         
@@ -57,6 +59,9 @@ class TouchCubeEnvHerM4(gym.Env):
         self.fing_l_leg_geom_id = _name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "fing_l_leg")
         self.fing_r_leg_geom_id = _name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "fing_r_leg")
 
+        target_bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "target_mocap")
+        self.target_mocap_id = self.model.body_mocapid[target_bid]     
+
         # joints
         self.j_yaw = _name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "j_yaw")
         self.j_pitch = _name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "j_pitch")
@@ -81,6 +86,9 @@ class TouchCubeEnvHerM4(gym.Env):
         self.steps = 0
         self.target_pos = np.zeros(3, dtype=np.float32)
 
+        self.last_stage = last_stage
+        self.sparse = sparse
+
 
         # Observation: (arm qpos/qvel) + (grip aperture) + cube pose/vel + eef pos + target pos + stage onehot
         #obs_dim = self._obs().shape[0]
@@ -103,6 +111,7 @@ class TouchCubeEnvHerM4(gym.Env):
         self.reach_tol = 0.05
         self.grip_close_tip_dist = 0.075
         self.lift_z = 0.10
+
         self.move_tol_xy = 0.06
         self.place_tol_xy = 0.05
         self.place_z_tol = 0.055  # центр куба около z~0.05 в твоём xml
@@ -137,7 +146,7 @@ class TouchCubeEnvHerM4(gym.Env):
             if a != d:
                 raise Exception()
 
-        self._STAGE_ONE_HOT, self._POS, self._VEL, self._CONTACT, self._TIP_DIST, self._CUBE, self._TARGET = a_offsets
+        self._STAGE_ONE_HOT, self._EEF, self._CUBE, self._VEL, self._CONTACT, self._TIP_DIST, self._TARGET = a_offsets
 
     # ----------------- helpers -----------------
     def _joint_qpos(self, j_id: int) -> float:
@@ -294,7 +303,7 @@ class TouchCubeEnvHerM4(gym.Env):
             raise Exception()
         contact = np.array([contact_l, contact_r], dtype=np.float32)
 
-        return [self._stage_onehot(stage), pos, vel, contact, tip_dist, cube, target]
+        return [self._stage_onehot(stage), eef, cube, vel, contact, tip_dist, target]
 
 
     def _achieved_goal(self) -> np.ndarray:
@@ -329,7 +338,8 @@ class TouchCubeEnvHerM4(gym.Env):
             tip_dist = np.array([0.10], dtype=np.float32)
         else:
             raise Exception()
-        return [self._stage_onehot(self.RELEASE), pos, vel, contact, tip_dist, cube, target]
+        eef = pos
+        return [self._stage_onehot(self.RELEASE), eef, cube, vel, contact, tip_dist, target]
 
 
 
@@ -363,10 +373,12 @@ class TouchCubeEnvHerM4(gym.Env):
         if (_a.ndim != 1) or (_d.ndim != 1):
             raise Exception()
 
-        _cube = _a[self._CUBE: self._CUBE + 3]
+        _a_cube = _a[self._CUBE: self._CUBE + 3]
+        _a_eef = _a[self._EEF: self._EEF + 3]
+        _d_cube = _d[self._CUBE: self._CUBE + 3]
+        _d_eef = _d[self._EEF: self._EEF + 3]
         _target = _a[self._TARGET: self._TARGET + 3]
-        _a_pos = _a[self._POS: self._POS + 3]
-        _d_pos = _d[self._POS: self._POS + 3]
+
 
         
         stage_d = self._one_hot_to_stage(_d[self._STAGE_ONE_HOT: self._STAGE_ONE_HOT + self.STAGE_SIZE])
@@ -374,12 +386,7 @@ class TouchCubeEnvHerM4(gym.Env):
         achieved = False
 
         if stage == self.REACH:
-            eef = _a_pos
-            if stage == stage_d:
-                cube = _d_pos
-            else:
-                cube = _cube
-            dist = np.linalg.norm(eef - cube)
+            dist = np.linalg.norm(_a_eef - _d_eef)
             reward = float(dist)
             if dist < self.reach_tol:
                 achieved = True
@@ -387,61 +394,56 @@ class TouchCubeEnvHerM4(gym.Env):
         
 
         elif stage == self.GRASP:
-            eef = _a_pos
+            
             tip_dist = _a[self._TIP_DIST]
             contact = _a[self._CONTACT: self._CONTACT + 2]
             if stage == stage_d:
-                cube = _d_pos
                 d_tip_dist = _d[self._TIP_DIST]
                 d_contact = _d[self._CONTACT: self._CONTACT + 2]
             else:
-                cube = _cube
                 d_tip_dist = self.grip_close_tip_dist
                 d_contact = [1, 1]
             # хотим: маленький tip_dist + куб около ладони
-            reward = float(0.7 * np.linalg.norm(eef - cube) + 0.3 * max(0, tip_dist - d_tip_dist))
+            d = np.linalg.norm(_a_eef - _d_eef)
+            d = max(d, self.reach_tol)
+            t_dist = np.clip(tip_dist - d_tip_dist, 0, 0.03)
+            reward = float(0.7 * d + 0.3 * t_dist)
             
             achieved = ((contact[0] or (d_contact[0] == 0)) and (contact[1] or (d_contact[1] == 0)) and tip_dist < d_tip_dist)
             return reward, achieved
 
         elif stage == self.LIFT:
             # хотим поднять по z
-            cube = _a_pos
             if stage == stage_d:
-                lift_z = _d_pos[2]
+                lift_z = _d_cube[2]
             else:
                 lift_z = self.lift_z
-            reward = float(max(0.0, lift_z - cube[2]))
-            achieved = cube[2] > lift_z
+            reward = float(max(0.0, lift_z - _a_cube[2]))
+            achieved = _a_cube[2] > lift_z
             return reward, achieved
 
         elif stage == self.MOVE:
-            cube = _a_pos
-            if stage == stage_d:
-                dst_xy = _d_pos[: 2]
-            else:
-                dst_xy = _target[: 2]
+            dst_xy = _d_cube[: 2]
             # хотим привести куб над целью (XY), сохраняя поднятие
-            dxy = np.linalg.norm(cube[:2] - dst_xy)
-            dz = max(0.0, self.lift_z - cube[2])
+            dxy = np.linalg.norm(_a_cube[:2] - dst_xy)
+            dz = max(0.0, self.lift_z - _a_cube[2])
             reward = float(dxy + 0.5 * dz)
-            achieved = (dxy < self.move_tol_xy) and (cube[2] > self.lift_z * 0.8)
+            achieved = (dxy < self.move_tol_xy) and (_a_cube[2] > self.lift_z * 0.8)
             return reward, achieved
 
         elif stage == self.PLACE:
             # хотим опустить куб в цель (xy близко + z около place_z_tol)
-            cube = _a_pos
             vel = _a[self._VEL]
             if stage == stage_d:
-                dst_xy = _d_pos[: 2]
-                dst_z = _d_pos[2]
+                dst_xy = _d_cube[: 2]
+                dst_z = _d_cube[2]
                 d_vel = _d[self._VEL]
             else:
                 dst_xy = _target[: 2]
                 dst_z = self.place_z_tol
                 d_vel = self.stable_vel
-            dxy = np.linalg.norm(cube[:2] - dst_xy)
-            dz = max(cube[2] - dst_z, 0)
+            dxy = np.linalg.norm(_a_cube[:2] - dst_xy)
+            dz = max(_a_cube[2] - dst_z, 0)
             reward = float(dxy + 0.5 * dz)
             achieved = (dxy < self.place_tol_xy) and (dz < 0.03) and (vel < d_vel)
             return reward, achieved
@@ -458,7 +460,7 @@ class TouchCubeEnvHerM4(gym.Env):
                 d_vel = 0
             reward = float(max(0.0, (d_aperture - aperture)) + 0.5 * max(vel - d_vel, 0)) 
             contact = _a[self._CONTACT: self._CONTACT + 2]
-            dxy = np.linalg.norm(_a_pos[:2] - _d_pos[:2])
+            dxy = np.linalg.norm(_a_cube[:2] - _d_cube[:2])
             no_contact = not (contact[0] or contact[1])
             opened = aperture > (self.grip_close_tip_dist + 0.02)
             achieved = (dxy < self.place_tol_xy) and no_contact and opened and (vel < self.stable_vel)
@@ -487,7 +489,10 @@ class TouchCubeEnvHerM4(gym.Env):
         _metric, _achieved = self._compute_metric(_a, _d, stage)
         #_metric_prev = _info["prev_metric"]
         _metric_prev, _achieved_prev = self._compute_metric(_info["achieved_goal_prev"], _d, _info["stage_prev"])
-        _reward = (_metric_prev - _metric) * self.progress_scale - _info["action_penalty"]
+        if not self.sparse:
+            _reward = (_metric_prev - _metric) * self.progress_scale - _info["action_penalty"]
+        else:
+            _reward = 0
         #_reward = -_metric * self.progress_scale*1e-3 - _info["action_penalty"]
         if _achieved:
             _reward += self.stage_bonus[stage]
@@ -548,8 +553,16 @@ class TouchCubeEnvHerM4(gym.Env):
         # --- target on floor (can randomize) ---
         tx = self.rng.uniform(0.28, 0.55)
         ty = self.rng.uniform(-0.18, 0.18)
-        tz = self.place_z_tol
+
+        if self.last_stage == self.RELEASE:
+            tz = self.place_z_tol
+        elif self.last_stage == self.LIFT:
+            tz = self.lift_z
+        else:
+            raise Exception()
         self.target_pos = np.array([tx, ty, tz], dtype=np.float32)
+
+        self.data.mocap_pos[self.target_mocap_id] = self.target_pos
 
         mujoco.mj_forward(self.model, self.data)
 
@@ -605,7 +618,7 @@ class TouchCubeEnvHerM4(gym.Env):
                 self.prev_metric = metric
 
         terminated = False
-        success = (self.stage == self.RELEASE) and achieved
+        success = (self.stage == self.last_stage) and achieved
         if success:
             terminated = True
 

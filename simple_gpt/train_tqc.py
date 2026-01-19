@@ -33,7 +33,8 @@ from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
 #ENV_TYPE = "simple_hb"
 #ENV_TYPE = "simple_hb2"
 #ENV_TYPE = "simple_hb3"
-ENV_TYPE = "simple_hb4"
+#ENV_TYPE = "simple_hb4"
+ENV_TYPE = "simple_hb4_lift_sparse"
 #ENV_TYPE = "simple_ext"
 #ENV_TYPE = "simple_v2"
 #ENV_TYPE = "simple_v3"
@@ -73,15 +74,17 @@ def make_env(xml_path: str, seed: int = 0):
             frame_skip=10,
             max_steps=300,            
         )
+
+        model_wtarget = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"
         
         if ENV_TYPE == "pick_and_place_h":
-            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
+            params["xml_path"] = model_wtarget            
             env = PickAndPlaceHerM(**params)  
         elif ENV_TYPE == "pick_and_place_h_dact":
-            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
+            params["xml_path"] = model_wtarget            
             env = PickAndPlaceHerM(use_delta_actions=True, **params)        
         elif ENV_TYPE == "pick_and_place_lift":
-            params["xml_path"] = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"            
+            params["xml_path"] = model_wtarget            
             env = PickAndPlaceHerM(use_delta_actions=True, task="lift", **params)                    
         elif ENV_TYPE == "simple":
             env = TouchCubeEnv(**params)
@@ -93,8 +96,15 @@ def make_env(xml_path: str, seed: int = 0):
             env = TouchCubeEnvHerM2(**params)            
         elif ENV_TYPE == "simple_hb3":
             env = TouchCubeEnvHerM3(**params)   
-        elif ENV_TYPE == "simple_hb4":
-            env = TouchCubeEnvHerM4(**params)               
+        elif ENV_TYPE in ["simple_hb4", "simple_hb4_lift", "simple_hb4_lift_sparse"]:
+            params["xml_path"] = model_wtarget
+            sparse = False
+            if "_sparse" in ENV_TYPE:
+                sparse = True
+            last_stage = TouchCubeEnvHerM4.RELEASE
+            if "_lift" in ENV_TYPE:
+                last_stage = TouchCubeEnvHerM4.LIFT
+            env = TouchCubeEnvHerM4(last_stage=last_stage, sparse=sparse, **params)               
         elif ENV_TYPE == "simple_v2":
             env = TouchCubeEnvV2(use_delta_control=True, max_ctrl_delta=np.array([0.12, 0.12, 0.12, 0.08], dtype=np.float32), hold_steps=(1, 6, 6, 3, 8, 8), **params)
         elif ENV_TYPE == "simple_v3":
@@ -236,7 +246,7 @@ if __name__ == "__main__":
                 goal_selection_strategy="future",
                 extract_stage_function=make_extract_stage_function(stage_encoding="onehot", stage_slice=(0, len(stage_names))),              # где лежит stage, если scalar
                 stage_filter="same",  # "none" | "same" | "same_or_future"
-                max_resample_attempts=10,
+                #max_resample_attempts=10,
                 # relabel_mask=...,          # опционально
             ),                
         )
