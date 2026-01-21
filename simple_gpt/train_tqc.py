@@ -34,6 +34,7 @@ from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
 #ENV_TYPE = "simple_hb2"
 #ENV_TYPE = "simple_hb3"
 #ENV_TYPE = "simple_hb4"
+#ENV_TYPE = "simple_hb4_lift"
 ENV_TYPE = "simple_hb4_lift_sparse"
 #ENV_TYPE = "simple_ext"
 #ENV_TYPE = "simple_v2"
@@ -236,7 +237,11 @@ if __name__ == "__main__":
             )
     elif BUFFER_TYPE == "stage_her":
         policy_type = "MultiInputPolicy"
-        max_ep_len = 300            
+        max_ep_len = 300  
+
+        def make_desired_goal(achieved_goal, extra_info):
+            return achieved_goal
+
         model_kwargs = model_kwargs | dict(
             learning_starts = max_ep_len * n_envs,
             replay_buffer_class=StageHerReplayBuffer,
@@ -245,6 +250,7 @@ if __name__ == "__main__":
                 n_sampled_goal=8,
                 goal_selection_strategy="future",
                 extract_stage_function=make_extract_stage_function(stage_encoding="onehot", stage_slice=(0, len(stage_names))),              # где лежит stage, если scalar
+                make_desired_goal=make_desired_goal, 
                 stage_filter="same",  # "none" | "same" | "same_or_future"
                 #max_resample_attempts=10,
                 # relabel_mask=...,          # опционально

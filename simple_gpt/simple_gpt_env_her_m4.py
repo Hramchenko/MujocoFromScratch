@@ -9,6 +9,8 @@ def _name2id(model, objtype, name: str) -> int:
     return mujoco.mj_name2id(model, objtype, name)
 
 
+
+
 class TouchCubeEnvHerM4(gym.Env):
     """
     MuJoCo env для XML: arm_3dof_touch_cube
@@ -22,6 +24,8 @@ class TouchCubeEnvHerM4(gym.Env):
     STAGE_SIZE = 6
     REACH, GRASP, LIFT, MOVE, PLACE, RELEASE = range(6)
 
+
+
     def __init__(
         self,
         xml_path: str,
@@ -30,7 +34,8 @@ class TouchCubeEnvHerM4(gym.Env):
         seed: int | None = None,
         render_mode: str | None = None,
         last_stage = RELEASE,
-        sparse = False
+        sparse = False,
+        use_normal_pose = True
     ):
         super().__init__()
         
@@ -88,6 +93,7 @@ class TouchCubeEnvHerM4(gym.Env):
 
         self.last_stage = last_stage
         self.sparse = sparse
+        self.use_normal_pose = use_normal_pose
 
 
         # Observation: (arm qpos/qvel) + (grip aperture) + cube pose/vel + eef pos + target pos + stage onehot
@@ -103,6 +109,7 @@ class TouchCubeEnvHerM4(gym.Env):
                 "observation": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
                 "achieved_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
                 "desired_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
+                "extra_info": spaces.Box(low=-np.inf, high=np.inf, shape=(6,), dtype=np.float32)
             }
         )
 
@@ -338,8 +345,13 @@ class TouchCubeEnvHerM4(gym.Env):
             tip_dist = np.array([0.10], dtype=np.float32)
         else:
             raise Exception()
-        eef = pos
-        return [self._stage_onehot(self.RELEASE), eef, cube, vel, contact, tip_dist, target]
+        if self.stage in [self.REACH, self.GRASP]:
+            eef = pos
+            cube = pos + 0.003*np.random.randn(3)
+        else:
+            eef = pos + 0.003*np.random.randn(3)
+            cube = pos
+        return [self._stage_onehot(self.stage), eef, cube, vel, contact, tip_dist, target]
 
 
 
@@ -492,7 +504,7 @@ class TouchCubeEnvHerM4(gym.Env):
         if not self.sparse:
             _reward = (_metric_prev - _metric) * self.progress_scale - _info["action_penalty"]
         else:
-            _reward = 0
+            _reward = -1
         #_reward = -_metric * self.progress_scale*1e-3 - _info["action_penalty"]
         if _achieved:
             _reward += self.stage_bonus[stage]
@@ -506,6 +518,7 @@ class TouchCubeEnvHerM4(gym.Env):
             "observation": self._obs(),
             "achieved_goal": achieved_goal,
             "desired_goal": desired_goal,
+            "extra_info": np.zeros([1, 6]),
         }
 
 
@@ -533,10 +546,18 @@ class TouchCubeEnvHerM4(gym.Env):
             adr = self.model.jnt_qposadr[j_id]
             self.data.qpos[adr] = val
 
-        set_joint(self.j_yaw, self.rng.uniform(-0.2, 0.2))
-        set_joint(self.j_pitch, self.rng.uniform(-0.2, 0.2))
-        set_joint(self.j_elbow, self.rng.uniform(-0.2, 0.2))
-        set_joint(self.j_finger_l, 0.35)  # старт: чуть более открыто
+        if not self.use_normal_pose:
+            set_joint(self.j_yaw, self.rng.uniform(-0.2, 0.2))
+            set_joint(self.j_pitch, self.rng.uniform(-0.2, 0.2))
+            set_joint(self.j_elbow, self.rng.uniform(-0.2, 0.2))
+            set_joint(self.j_finger_l, 0.35)  # старт: чуть более открыто
+        else:
+            a = np.deg2rad(5)
+            # --- fixed/nominal pose (как у тебя) ---
+            set_joint(self.j_yaw, 0.0 + self.rng.uniform(-a, a))
+            set_joint(self.j_pitch, -1.17 + self.rng.uniform(-a, a))
+            set_joint(self.j_elbow, 1.73 + self.rng.uniform(-a, a))
+            set_joint(self.j_finger_l, 0.35 + self.rng.uniform(-a, a))  # старт: чуть более открыто
 
         # --- cube random start (on floor area) ---
         cube_adr = self.model.jnt_qposadr[self.j_cube_free]
@@ -594,7 +615,9 @@ class TouchCubeEnvHerM4(gym.Env):
             "prev_metric": self.prev_metric,
             "achieved_goal_prev": self.achieved_goal_prev,
             "stage_prev": self.stage_prev,
-            "action_penalty": self.action_penalty * np.sum(np.square(action))
+            "action_penalty": self.action_penalty * np.sum(np.square(action)),
+            "eef": self._eef_pos(),
+            "cube": self._cube_pos()
         }
         achieved_goal = self._achieved_goal()
         desired_goal = self._desired_goal()
