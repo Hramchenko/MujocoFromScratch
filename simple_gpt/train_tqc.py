@@ -26,6 +26,7 @@ from checkpoint_callback import PeriodicCheckpointCallback
 
 from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
 from entropy_coeff_clamping_callback import EntropyCoeffClampingCallback
+from qstats_callback import QStatsCallback
 
 #ENV_TYPE = "pick_and_place_h"
 ENV_TYPE = "pick_and_place_h_dact"
@@ -59,6 +60,8 @@ BUFFER_TYPE = "her"
 params_version = "V4"
 stage_version = "V1"
 
+MAX_ENV_STEPS = 500
+
 from gripper_jitter import GripperJitterWrapper
 
 USE_JITTER_WRAPPER = True
@@ -78,7 +81,7 @@ def make_env(xml_path: str, seed: int = 0):
         params = dict(
             xml_path=xml_path,
             frame_skip=10,
-            max_steps=300,            
+            max_steps=MAX_ENV_STEPS,            
         )
 
         model_wtarget = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"
@@ -221,7 +224,9 @@ if __name__ == "__main__":
     )
     stats_cb = StatsPrintingCallback(window_size=100)   
 
-    entropy_coeff_clampling_cb = EntropyCoeffClampingCallback()
+    entropy_coeff_clampling_cb = EntropyCoeffClampingCallback(min_ent_coef=1e-4)
+
+    qstats_cb = QStatsCallback()
 
     gamma=0.99
     if ENV_TYPE == "soft_gating_v2":
@@ -238,7 +243,7 @@ if __name__ == "__main__":
     policy_type = "MlpPolicy"
     if BUFFER_TYPE == "her":
         policy_type = "MultiInputPolicy"
-        max_ep_len = 300
+        max_ep_len = MAX_ENV_STEPS
         model_kwargs = model_kwargs | dict( 
             learning_starts = max_ep_len * n_envs,
             replay_buffer_class=HerReplayBuffer,
@@ -250,7 +255,7 @@ if __name__ == "__main__":
             )
     elif BUFFER_TYPE == "stage_her":
         policy_type = "MultiInputPolicy"
-        max_ep_len = 300  
+        max_ep_len = MAX_ENV_STEPS 
 
         def make_desired_goal(achieved_goal, extra_info):
             return achieved_goal
@@ -287,7 +292,9 @@ if __name__ == "__main__":
         elif params_version == "V3":
             policy_kwargs = dict(net_arch=[512, 512, 512], n_critics=5, n_quantiles=25)
         elif params_version == "V4":
-            policy_kwargs = dict(net_arch=[768, 768, 768], n_critics=5, n_quantiles=25)            
+            policy_kwargs = dict(net_arch=[768, 768, 768], n_critics=5, n_quantiles=25)      
+        elif params_version == "V5":
+            policy_kwargs = dict(net_arch=[1024, 1024, 1024], n_critics=5, n_quantiles=25)                        
         else:
             raise Exception()
         
@@ -316,7 +323,7 @@ if __name__ == "__main__":
             **model_kwargs
         )
 
-    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb, entropy_coeff_clampling_cb], reset_num_timesteps=False)
+    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb, entropy_coeff_clampling_cb, qstats_cb], reset_num_timesteps=False)
 
 
     # model.save(f"{save_dir}/tqc_touch_cube")

@@ -528,6 +528,14 @@ class PickAndPlaceHerM(gym.Env):
 
         truncated = (self.steps >= self.max_steps)
 
+        # if truncated:
+        #     print("trunc", np.linalg.norm(self._cube_pos() - self.target_pos))
+        if achieved and not success:
+            print("stage err")
+
+        if np.linalg.norm(self._cube_pos() - self.target_pos) < 0.03 and not success:
+            print("ach err")
+
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = info | {
             "stage": self.stage,

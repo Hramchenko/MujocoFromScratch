@@ -21,7 +21,7 @@ class EntropyCoeffClampingCallback(BaseCallback):
         max_ent_coef: Optional[float] = None,
         check_freq: int = 1000,
         start_timesteps: int = 0,
-        verbose: int = 0,
+        verbose: int = 1,
     ):
         super().__init__(verbose)
         assert min_ent_coef > 0.0
