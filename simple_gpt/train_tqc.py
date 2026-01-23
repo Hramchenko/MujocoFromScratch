@@ -25,6 +25,7 @@ from mujoco_debugging.trajectory_logger import TrajectoryLoggerCallback
 from checkpoint_callback import PeriodicCheckpointCallback
 
 from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
+from entropy_coeff_clamping_callback import EntropyCoeffClampingCallback
 
 #ENV_TYPE = "pick_and_place_h"
 ENV_TYPE = "pick_and_place_h_dact"
@@ -48,7 +49,7 @@ GRADIENT_STEPS_MODE = "classic"
 #GRADIENT_STEPS_MODE = "adaptive"
 
 experiment_spec = ""
-pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
+pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_h_dact/pick_and_place_h_dact__2026-01-23_16-33-10__steps_1350880/" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
 
 #BUFFER_TYPE = "none"
 BUFFER_TYPE = "her"
@@ -220,6 +221,8 @@ if __name__ == "__main__":
     )
     stats_cb = StatsPrintingCallback(window_size=100)   
 
+    entropy_coeff_clampling_cb = EntropyCoeffClampingCallback()
+
     gamma=0.99
     if ENV_TYPE == "soft_gating_v2":
         gamma = 0.99 # Важно совпадение с gamma средой
@@ -287,6 +290,8 @@ if __name__ == "__main__":
             policy_kwargs = dict(net_arch=[768, 768, 768], n_critics=5, n_quantiles=25)            
         else:
             raise Exception()
+        
+        action_dim = 4
         model = TQC(
             policy_type,
             train_env,
@@ -299,8 +304,9 @@ if __name__ == "__main__":
             gradient_steps=gradient_steps,
             #ent_coef="auto",
 
-            ent_coef="auto_0.3",
-            target_entropy="auto",   # если менял — верни
+            ent_coef="auto_0.2",
+            #target_entropy="auto",   # если менял — верни
+            target_entropy=-2*action_dim,  
             use_sde=True,
             sde_sample_freq=4,   # или -1 (только в начале rollout)
             learning_rate=1e-4,
@@ -310,7 +316,7 @@ if __name__ == "__main__":
             **model_kwargs
         )
 
-    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb], reset_num_timesteps=False)
+    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb, entropy_coeff_clampling_cb], reset_num_timesteps=False)
 
 
     # model.save(f"{save_dir}/tqc_touch_cube")
