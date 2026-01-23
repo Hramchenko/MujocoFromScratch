@@ -55,7 +55,7 @@ BUFFER_TYPE = "her"
 #BUFFER_TYPE = "stage_her"
 
 
-params_version = "V3"
+params_version = "V4"
 stage_version = "V1"
 
 from gripper_jitter import GripperJitterWrapper
@@ -283,6 +283,8 @@ if __name__ == "__main__":
             policy_kwargs = dict(net_arch=[256, 256, 256], n_critics=5, n_quantiles=25)
         elif params_version == "V3":
             policy_kwargs = dict(net_arch=[512, 512, 512], n_critics=5, n_quantiles=25)
+        elif params_version == "V4":
+            policy_kwargs = dict(net_arch=[768, 768, 768], n_critics=5, n_quantiles=25)            
         else:
             raise Exception()
         model = TQC(
