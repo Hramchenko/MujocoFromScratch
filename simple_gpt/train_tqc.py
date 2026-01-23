@@ -27,7 +27,7 @@ from checkpoint_callback import PeriodicCheckpointCallback
 from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
 
 #ENV_TYPE = "pick_and_place_h"
-#ENV_TYPE = "pick_and_place_h_dact"
+ENV_TYPE = "pick_and_place_h_dact"
 #ENV_TYPE = "pick_and_place_lift"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
@@ -35,7 +35,7 @@ from stage_her_buffer import make_extract_stage_function, StageHerReplayBuffer
 #ENV_TYPE = "simple_hb3"
 #ENV_TYPE = "simple_hb4"
 #ENV_TYPE = "simple_hb4_lift"
-ENV_TYPE = "simple_hb4_lift_sparse"
+#ENV_TYPE = "simple_hb4_lift_sparse"
 #ENV_TYPE = "simple_ext"
 #ENV_TYPE = "simple_v2"
 #ENV_TYPE = "simple_v3"
@@ -44,19 +44,23 @@ ENV_TYPE = "simple_hb4_lift_sparse"
 #ENV_TYPE = "soft_gating"
 #ENV_TYPE = "soft_gating_v2"
 
-#GRADIENT_STEPS_MODE = "classic"
-GRADIENT_STEPS_MODE = "adaptive"
+GRADIENT_STEPS_MODE = "classic"
+#GRADIENT_STEPS_MODE = "adaptive"
 
 experiment_spec = ""
 pretrained = "" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
 
 #BUFFER_TYPE = "none"
-#BUFFER_TYPE = "her"
-BUFFER_TYPE = "stage_her"
+BUFFER_TYPE = "her"
+#BUFFER_TYPE = "stage_her"
 
 
 params_version = "V3"
-stage_version = "V0"
+stage_version = "V1"
+
+from gripper_jitter import GripperJitterWrapper
+
+USE_JITTER_WRAPPER = True
 
 
 if stage_version == "V0":
@@ -148,6 +152,8 @@ def make_env(xml_path: str, seed: int = 0):
             env = TouchCubeSoftEnvV2(**params)            
         else:
             raise Exception()
+        if USE_JITTER_WRAPPER:
+            env = GripperJitterWrapper(env, grip_idx=3)
         env = Monitor(env)
         env.stage_names = stage_names
         env.reset(seed=seed)
@@ -233,7 +239,11 @@ if __name__ == "__main__":
         model_kwargs = model_kwargs | dict( 
             learning_starts = max_ep_len * n_envs,
             replay_buffer_class=HerReplayBuffer,
-            replay_buffer_kwargs=dict(n_sampled_goal=4, goal_selection_strategy="future", copy_info_dict=True,)
+            replay_buffer_kwargs=dict(
+                #n_sampled_goal=4, 
+                n_sampled_goal=8, 
+                goal_selection_strategy="future", 
+                copy_info_dict=True,)
             )
     elif BUFFER_TYPE == "stage_her":
         policy_type = "MultiInputPolicy"
@@ -251,7 +261,7 @@ if __name__ == "__main__":
                 goal_selection_strategy="future",
                 extract_stage_function=make_extract_stage_function(stage_encoding="onehot", stage_slice=(0, len(stage_names))),              # где лежит stage, если scalar
                 make_desired_goal=make_desired_goal, 
-                stage_filter="same",  # "none" | "same" | "same_or_future"
+                stage_filter="same_or_future",  # "none" | "same" | "same_or_future"
                 #max_resample_attempts=10,
                 # relabel_mask=...,          # опционально
             ),                
@@ -278,14 +288,21 @@ if __name__ == "__main__":
         model = TQC(
             policy_type,
             train_env,
-            learning_rate=3e-4,
+            #learning_rate=3e-4,
             buffer_size=1_000_000,
             batch_size=256,
             tau=0.005,
             gamma=gamma,
             train_freq=1,
             gradient_steps=gradient_steps,
-            ent_coef="auto",
+            #ent_coef="auto",
+
+            ent_coef="auto_0.3",
+            target_entropy="auto",   # если менял — верни
+            use_sde=True,
+            sde_sample_freq=4,   # или -1 (только в начале rollout)
+            learning_rate=1e-4,
+
             policy_kwargs=policy_kwargs,
             verbose=1,
             **model_kwargs

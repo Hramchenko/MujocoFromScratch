@@ -84,12 +84,7 @@ class PickAndPlaceHerM(gym.Env):
 
             # максимальное приращение за один step() (подбирается)
             # для углов (рад) и для грипа (в единицах ctrlrange)
-            if self.task == "place":
-                self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
-            elif self.task == "lift":
-                self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.02], dtype=np.float32)
-            else:
-                raise Exception()
+            self.delta_max = 2*np.array([0.04, 0.04, 0.04, 0.06], dtype=np.float32)
 
         # SB3 обычно удобнее [-1,1] actions
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(4,), dtype=np.float32)
@@ -124,7 +119,7 @@ class PickAndPlaceHerM(gym.Env):
         self.lift_z = 0.10
         self.move_tol_xy = 0.06
         self.place_tol_xy = 0.05
-        self.place_z_tol = 0.055  # центр куба около z~0.05 в твоём xml
+        self.place_z_tol = 0.03 #0.055  # центр куба около z~0.05 в твоём xml
         self.stable_vel = 0.15
 
 
@@ -327,9 +322,9 @@ class PickAndPlaceHerM(gym.Env):
         # achieved = (dist < self.reach_tol) and (vel < self.stable_vel)
 
 
-        dist_xy = np.linalg.norm(_a_cube[:2]-_d_cube[:2])
-        dist_z  = abs(_a_cube[2]-_d_cube[2])
-        achieved = (dist_xy < self.place_tol_xy) and (dist_z < 0.05) #and (vel < self.stable_vel)  # или без Z на старте
+        dist_xy = np.linalg.norm(_a[:2]-_d[:2])
+        dist_z  = abs(_a[2]-_d[2])
+        achieved = (dist_xy < self.place_tol_xy) and (dist_z < 0.03) #and (vel < self.stable_vel)  # или без Z на старте
 
 
         if achieved:
@@ -362,40 +357,6 @@ class PickAndPlaceHerM(gym.Env):
         else:
             _reward = -1
         _reward += -0*_info["action_penalty"]
-
-
-
-        # shaping: приблизиться рукой к кубу
-        dist_eef = np.linalg.norm(_info["eef"] - _info["cube"])
-        dist_w = 1
-        if dist_eef < self.cube_half_z*3:
-            dist_w = 0.3
-        _reward += 0.2 * dist_w * (-dist_eef)   # маленький коэффициент
-
-        # shaping: бонус за "двумя пальцами коснулся"
-        if _info["contact_l"] and _info["contact_r"]:
-            _reward += 0.2
-
-        # shaping: поощрять рост Z куба (lift)
-        if self.task == "lift":
-            z_shaping = 0.5 * np.clip(_info["cube"][2] - self.cube_half_z, 0.0, 0.30) / 0.10
-            _reward += z_shaping
-
-
-        ap = _info["aperture"]
-
-        close_thr = self.grip_close_tip_dist  # у тебя уже есть :contentReference[oaicite:5]{index=5}
-        near_cube = np.linalg.norm(_info["eef"] - _info["cube"]) < self.reach_tol
-
-        # бонус за "закрыт" только рядом с кубом (помогает lift)
-        if near_cube:
-            _reward += 0.2 * np.clip((close_thr - ap) / close_thr, 0.0, 1.0)
-
-        # бонус за "открыт" только в зоне цели (помогает release в place)
-        in_goal_xy = np.linalg.norm(_info["cube"][:2] - _info["target"][:2]) < self.place_tol_xy
-        if in_goal_xy:
-            _reward += 0.2 * np.clip((ap - close_thr) / close_thr, 0.0, 1.0)            
-        
         if need_info:
             return _reward, _stage, _achieved
         return _reward
@@ -435,7 +396,7 @@ class PickAndPlaceHerM(gym.Env):
 
         # лучше стартовать более открытым хватом (0.35 может быть уже "поджат")
         # если не уверен — просто увеличь чуть-чуть
-        set_joint(self.j_finger_l, 0.55)
+        set_joint(self.j_finger_l, 0.25)
 
         mujoco.mj_forward(self.model, self.data)
 
@@ -453,10 +414,9 @@ class PickAndPlaceHerM(gym.Env):
         y = float(np.clip(y, -0.10, 0.10))
 
         if self.task == "place":
-            z = 0.05
+            z = 0.03/2
         elif self.task == "lift":
-            self.cube_half_z = float(self.model.geom_size[self.cube_geom_id][2])/2  # для box это half-height
-            z = self.cube_half_z + 1e-3
+            z = 0.005
         else:
             raise Exception()
         self.data.qpos[cube_adr:cube_adr + 3] = np.array([x, y, z], dtype=np.float64)
@@ -484,11 +444,14 @@ class PickAndPlaceHerM(gym.Env):
                 tx = float(np.clip(x + min_sep, tx_low, tx_high))
                 ty = float(np.clip(y,         ty_low, ty_high))
 
-            tz = self.place_z_tol
+            tz = 0.03/2 #self.place_z_tol
         elif self.task == "lift":
             tx = x
             ty = y
-            tz = z + self.rng.uniform(0.1, 0.5)
+            a = 1*0.03
+            b = 0.1*3
+            tz = self.place_z_tol + z + self.rng.uniform(a, b)
+            self.rng
         else:
             raise Exception()
         self.target_pos = np.array([tx, ty, tz], dtype=np.float32)
@@ -520,11 +483,6 @@ class PickAndPlaceHerM(gym.Env):
        
         return obs, info
 
-
-
-
-
-    
     def step(self, action):
         self.steps += 1
 
@@ -549,9 +507,6 @@ class PickAndPlaceHerM(gym.Env):
         for _ in range(self.frame_skip):
             mujoco.mj_step(self.model, self.data)
 
-
-
-
         info = {
             "target": self.target_pos,
             "eef": self._eef_pos(),
@@ -559,13 +514,6 @@ class PickAndPlaceHerM(gym.Env):
             "action_penalty": action_penalty,
             
         }
-
-        info = info | {
-            "contact_l": self._has_contact_with_cube(self.fing_l_tip_geom_id),
-            "contact_r": self._has_contact_with_cube(self.fing_r_tip_geom_id),
-            "aperture": self._grip_aperture(),
-        }  
-
         achieved_goal = self._achieved_goal()
 
         # progress reward
@@ -576,16 +524,9 @@ class PickAndPlaceHerM(gym.Env):
         if success:
             terminated = True
 
-        cube_pos = self._cube_pos()
-        self.max_z = max(self.max_z, cube_pos[2])    
+        self.max_z = max(self.max_z, self._cube_pos()[2])    
 
         truncated = (self.steps >= self.max_steps)
-
-        if self.task == "lift":
-            dist_xy = np.linalg.norm(cube_pos[:2]-self.target_pos[:2])        
-            if dist_xy > 0.20: #1.2*self.place_tol_xy:
-                terminated = True            
-
 
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = info | {
@@ -597,15 +538,12 @@ class PickAndPlaceHerM(gym.Env):
             "stats/max_z": self.max_z
         }
 
-          
-
         self.last_step_info = info
         self.last_reward_params = {}
 
         self.last_reward_components = {
             "total": reward, "stage": self.stage,
         }
-        #print("rew", reward)
 
         return obs, reward, terminated, truncated, info
 
