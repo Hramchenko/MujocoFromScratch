@@ -50,7 +50,7 @@ GRADIENT_STEPS_MODE = "classic"
 #GRADIENT_STEPS_MODE = "adaptive"
 
 experiment_spec = ""
-pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_lift/pick_and_place_lift__2026-01-26_17-50-12__steps_702704/" 
+pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_lift/pick_and_place_lift__2026-01-26_19-16-23__steps_1360368" 
 
 #BUFFER_TYPE = "none"
 BUFFER_TYPE = "her"
