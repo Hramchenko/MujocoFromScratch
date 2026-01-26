@@ -29,8 +29,8 @@ from entropy_coeff_clamping_callback import EntropyCoeffClampingCallback
 from qstats_callback import QStatsCallback
 
 #ENV_TYPE = "pick_and_place_h"
-ENV_TYPE = "pick_and_place_h_dact"
-#ENV_TYPE = "pick_and_place_lift"
+#ENV_TYPE = "pick_and_place_h_dact"
+ENV_TYPE = "pick_and_place_lift"
 #ENV_TYPE = "simple"
 #ENV_TYPE = "simple_hb"
 #ENV_TYPE = "simple_hb2"
@@ -50,11 +50,14 @@ GRADIENT_STEPS_MODE = "classic"
 #GRADIENT_STEPS_MODE = "adaptive"
 
 experiment_spec = ""
-pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_h_dact/pick_and_place_h_dact__2026-01-23_16-33-10__steps_1350880/" #"/home/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/simple_v5"
+pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_lift/pick_and_place_lift__2026-01-26_17-50-12__steps_702704/" 
 
 #BUFFER_TYPE = "none"
 BUFFER_TYPE = "her"
 #BUFFER_TYPE = "stage_her"
+
+#task = "place"
+task = "lift"
 
 
 params_version = "V4"
@@ -157,7 +160,14 @@ def make_env(xml_path: str, seed: int = 0):
         else:
             raise Exception()
         if USE_JITTER_WRAPPER:
-            env = GripperJitterWrapper(env, grip_idx=3)
+            grip_args = {}
+            if task == "lift":
+                grip_args = grip_args | dict(
+                    X = 150,
+                    p_base = 0.4,
+                    high_scale = 0.3
+                )
+            env = GripperJitterWrapper(env, grip_idx=3, **grip_args)
         env = Monitor(env)
         env.stage_names = stage_names
         env.reset(seed=seed)
@@ -224,7 +234,14 @@ if __name__ == "__main__":
     )
     stats_cb = StatsPrintingCallback(window_size=100)   
 
-    entropy_coeff_clampling_cb = EntropyCoeffClampingCallback(min_ent_coef=1e-4)
+    
+    if task == "place":
+        min_ent_coef=1e-4
+    elif task == "lift":
+        min_ent_coef=1e-2
+    else:
+        raise Exception()
+    entropy_coeff_clampling_cb = EntropyCoeffClampingCallback(min_ent_coef=min_ent_coef)
 
     qstats_cb = QStatsCallback()
 
@@ -244,12 +261,21 @@ if __name__ == "__main__":
     if BUFFER_TYPE == "her":
         policy_type = "MultiInputPolicy"
         max_ep_len = MAX_ENV_STEPS
+
+        if task == "place":
+            n_sampled_goal = 8
+        elif task == "lift":
+            n_sampled_goal = 8
+        elif task == "unknown":
+            n_sampled_goal = 4
+        else:
+            raise Exception()
+
         model_kwargs = model_kwargs | dict( 
             learning_starts = max_ep_len * n_envs,
             replay_buffer_class=HerReplayBuffer,
             replay_buffer_kwargs=dict(
-                #n_sampled_goal=4, 
-                n_sampled_goal=8, 
+                n_sampled_goal=n_sampled_goal, 
                 goal_selection_strategy="future", 
                 copy_info_dict=True,)
             )
@@ -299,6 +325,28 @@ if __name__ == "__main__":
             raise Exception()
         
         action_dim = 4
+        if task == "place":
+            model_kwargs = model_kwargs | dict(
+                ent_coef="auto_0.2",
+                #target_entropy="auto",   # если менял — верни
+                target_entropy=-2*action_dim,  
+                use_sde=True,
+                sde_sample_freq=4,   # или -1 (только в начале rollout)
+                learning_rate=1e-4,
+            )
+        elif task == "lift":
+            model_kwargs = model_kwargs | dict(
+                ent_coef="auto_0.3",
+                #target_entropy="auto",   # если менял — верни
+                target_entropy=-2.5*action_dim,  
+                use_sde=True,
+                sde_sample_freq=4,   # или -1 (только в начале rollout)
+                learning_rate=1e-4,
+            )
+        else:
+            raise Exception()
+        
+        
         model = TQC(
             policy_type,
             train_env,
@@ -311,12 +359,7 @@ if __name__ == "__main__":
             gradient_steps=gradient_steps,
             #ent_coef="auto",
 
-            ent_coef="auto_0.2",
-            #target_entropy="auto",   # если менял — верни
-            target_entropy=-2*action_dim,  
-            use_sde=True,
-            sde_sample_freq=4,   # или -1 (только в начале rollout)
-            learning_rate=1e-4,
+
 
             policy_kwargs=policy_kwargs,
             verbose=1,

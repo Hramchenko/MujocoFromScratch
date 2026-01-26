@@ -8,6 +8,8 @@ import mujoco
 def _name2id(model, objtype, name: str) -> int:
     return mujoco.mj_name2id(model, objtype, name)
 
+import geom_aabb
+
 
 class PickAndPlaceHerM(gym.Env):
     """
@@ -323,8 +325,19 @@ class PickAndPlaceHerM(gym.Env):
 
 
         dist_xy = np.linalg.norm(_a[:2]-_d[:2])
-        dist_z  = abs(_a[2]-_d[2])
-        achieved = (dist_xy < self.place_tol_xy) and (dist_z < 0.03) #and (vel < self.stable_vel)  # или без Z на старте
+        if self.task == "place":
+            dist_z  = abs(_a[2]-_d[2])
+            z_ok = (dist_z < 0.03)
+            achieved = (dist_xy < self.place_tol_xy) and  z_ok #and (vel < self.stable_vel)  # или без Z на старте
+        elif self.task == "lift":
+            eps = 0.001
+            #dist_z  = abs(_a[2]-_d[2])
+            #z_ok = (dist_z < 0.03) and (info["min_z"] > 1e-3)            
+            z_ok = (_a[2] > _d[2] - 0.015) and (_a[2] < _d[2] + 0.1) and (info["min_z"] > 1e-3) and (_a[2] > 0.04)
+            achieved = (dist_xy < 0.15) and  z_ok #and (vel < self.stable_vel)  # или без Z на старте
+        else:
+            raise Exception()
+        
 
 
         if achieved:
@@ -414,9 +427,9 @@ class PickAndPlaceHerM(gym.Env):
         y = float(np.clip(y, -0.10, 0.10))
 
         if self.task == "place":
-            z = 0.03/2
+            z = 0.03 #0.03/2
         elif self.task == "lift":
-            z = 0.005
+            z = 0.03 #/2
         else:
             raise Exception()
         self.data.qpos[cube_adr:cube_adr + 3] = np.array([x, y, z], dtype=np.float64)
@@ -448,9 +461,7 @@ class PickAndPlaceHerM(gym.Env):
         elif self.task == "lift":
             tx = x
             ty = y
-            a = 1*0.03
-            b = 0.1*3
-            tz = self.place_z_tol + z + self.rng.uniform(a, b)
+            tz = self.rng.uniform(0.09, 0.09 + 0.03)
             self.rng
         else:
             raise Exception()
@@ -506,12 +517,14 @@ class PickAndPlaceHerM(gym.Env):
 
         for _ in range(self.frame_skip):
             mujoco.mj_step(self.model, self.data)
+        mn, mx = geom_aabb.geom_aabb_world(self.model, self.data, self.cube_geom_id)
 
         info = {
             "target": self.target_pos,
             "eef": self._eef_pos(),
             "cube": self._cube_pos(),            
             "action_penalty": action_penalty,
+            "min_z": float(mn[2])
             
         }
         achieved_goal = self._achieved_goal()
@@ -527,6 +540,9 @@ class PickAndPlaceHerM(gym.Env):
         self.max_z = max(self.max_z, self._cube_pos()[2])    
 
         truncated = (self.steps >= self.max_steps)
+
+        if truncated:
+            pass
 
         # if truncated:
         #     print("trunc", np.linalg.norm(self._cube_pos() - self.target_pos))
