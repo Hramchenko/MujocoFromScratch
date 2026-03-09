@@ -16,10 +16,10 @@ class TwoCamerasGoalExtractor(BaseFeaturesExtractor):
     def __init__(self, observation_space, features_dim=512):
         super().__init__(observation_space, features_dim)
 
-        obs_space = observation_space.spaces["observation"]
-        state_dim = obs_space.spaces["state"].shape[0]
-        goal_dim = observation_space.spaces["desired_goal"].shape[0]
-        c, h, w = obs_space.spaces["image_top"].shape  # CHW
+        #obs_space = observation_space.spaces["observation"]
+        state_dim = observation_space["observation"].shape[0]
+        goal_dim = observation_space["desired_goal"].shape[0]
+        c, h, w = observation_space["camera_top"].shape  # CHW
 
         def make_cnn():
             # простой CNN-энкодер; можно усложнить
@@ -38,7 +38,7 @@ class TwoCamerasGoalExtractor(BaseFeaturesExtractor):
 
         # чтобы узнать размер после flatten, прогоняем dummy
         with th.no_grad():
-            dummy = th.zeros(1, c, h, w)
+            dummy = th.zeros(1, c*2, h, w)
             cnn_out_dim = self.cnn_top(dummy).shape[1]
 
         self.state_mlp = nn.Sequential(
@@ -57,8 +57,7 @@ class TwoCamerasGoalExtractor(BaseFeaturesExtractor):
         )
 
     def get_camera_obs(self, obs, camera):
-        o = obs["observation"]
-        r = torch.cat([o[camera], o[camera + "_prev"]], 1)
+        r = torch.cat([obs[camera], obs[camera + "_prev"]], 1)
         r = r.float() / 255.0
         return r
 
@@ -70,7 +69,7 @@ class TwoCamerasGoalExtractor(BaseFeaturesExtractor):
         z_top = self.cnn_top(top)
         z_side = self.cnn_side(side)
 
-        z_state = self.state_mlp(obs["observation"]["state"])
+        z_state = self.state_mlp(obs["observation"])
         z_goal = self.goal_mlp(obs["desired_goal"])
 
         z = th.cat([z_top, z_side, z_state, z_goal], dim=1)

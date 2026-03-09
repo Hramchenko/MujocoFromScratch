@@ -116,23 +116,18 @@ class PickAndPlaceHerM(gym.Env):
         ag_dim = self._achieved_goal().shape[0]
 
 
-        if not use_camera_obs:
-            obs_space = spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32)
-        else:
-            obs_space = {
-                "state": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
-            }
-            for k in self.cameras:
-                obs_space[k] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
-                obs_space[k + "_prev"] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
-            obs_space = spaces.Dict(obs_space)
-        self.observation_space = spaces.Dict(
-            {
-                "observation": obs_space,
-                "achieved_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
-                "desired_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
-            }
-        )
+
+        obs_space =  {
+            "observation": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
+            "achieved_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
+            "desired_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
+        }
+
+        for k in self.cameras:
+            obs_space[k] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
+            obs_space[k + "_prev"] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
+
+        self.observation_space = spaces.Dict(obs_space)
 
 
         # thresholds (подбираются, но эти обычно “заводятся”)
@@ -412,20 +407,16 @@ class PickAndPlaceHerM(gym.Env):
 
 
     def _obs_dict(self, achieved_goal, desired_goal) -> dict:
-        if self.use_camera_obs:
-            obs = {}
-            obs["state"] = self._obs()
-            for k in self.camera_images:
-                obs[k] = self.camera_images[k]
-                obs[k + "_prev"] = self.prev_camera_images[k]
-        else:
-            obs = self._obs()
-        result = {
-            "observation": obs,
+        obs = {
+            "observation": self._obs(),
             "achieved_goal": achieved_goal,
             "desired_goal": desired_goal,
         }     
-        return result
+        if self.use_camera_obs:
+            for k in self.camera_images:
+                obs[k] = self.camera_images[k]
+                obs[k + "_prev"] = self.prev_camera_images[k]
+        return obs
 
 
     def _scale_action(self, a: np.ndarray) -> np.ndarray:
