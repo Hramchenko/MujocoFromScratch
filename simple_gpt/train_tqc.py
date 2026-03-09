@@ -361,13 +361,19 @@ if __name__ == "__main__":
         else:
             raise Exception()
         
+        if params_version.endswith("_vis"):
+            buffer_size = 100_000
+            batch_size=256
+        else:
+            buffer_size = 1_000_000
+            batch_size=256
         
         model = TQC(
             policy_type,
             train_env,
             #learning_rate=3e-4,
-            buffer_size=1_000_000,
-            batch_size=256,
+            buffer_size=buffer_size,
+            batch_size=batch_size,
             tau=0.005,
             gamma=gamma,
             train_freq=1,
