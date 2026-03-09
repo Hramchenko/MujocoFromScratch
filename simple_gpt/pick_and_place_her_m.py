@@ -508,7 +508,7 @@ class PickAndPlaceHerM(gym.Env):
 
         mujoco.mj_forward(self.model, self.data)
         if self.use_camera_obs:
-            self._render_cameras()
+            self.camera_images = self._render_cameras()
 
         if self.use_delta_actions:
             # ctrl для position actuators обычно равен целевым joint position
