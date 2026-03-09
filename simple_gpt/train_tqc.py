@@ -49,8 +49,9 @@ ENV_TYPE = "pick_and_place_lift"
 GRADIENT_STEPS_MODE = "classic"
 #GRADIENT_STEPS_MODE = "adaptive"
 
-experiment_spec = ""
-pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_lift/pick_and_place_lift__2026-01-26_19-16-23__steps_1360368" 
+experiment_spec = "09032026"
+#pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_lift/pick_and_place_lift__2026-01-26_19-16-23__steps_1360368" 
+pretrained = ""
 
 #BUFFER_TYPE = "none"
 BUFFER_TYPE = "her"
@@ -60,7 +61,8 @@ BUFFER_TYPE = "her"
 task = "lift"
 
 
-params_version = "V4"
+#params_version = "V4"
+params_version = "V4_vis"
 stage_version = "V1"
 
 MAX_ENV_STEPS = 500
@@ -86,6 +88,10 @@ def make_env(xml_path: str, seed: int = 0):
             frame_skip=10,
             max_steps=MAX_ENV_STEPS,            
         )
+
+        if params_version.endswith("_vis"):
+            params["use_camera_obs"] = True
+
 
         model_wtarget = "/home/user/ML/Robotics/MujocoFromScratch/simple_gpt/model_wtaget.xml"
         
@@ -320,7 +326,16 @@ if __name__ == "__main__":
         elif params_version == "V4":
             policy_kwargs = dict(net_arch=[768, 768, 768], n_critics=5, n_quantiles=25)      
         elif params_version == "V5":
-            policy_kwargs = dict(net_arch=[1024, 1024, 1024], n_critics=5, n_quantiles=25)                        
+            policy_kwargs = dict(net_arch=[1024, 1024, 1024], n_critics=5, n_quantiles=25)  
+        elif params_version == "V4_vis":
+            from combined_features_extractor import TwoCamerasGoalExtractor
+            policy_kwargs = dict(
+                features_extractor_class=TwoCamerasGoalExtractor,
+                features_extractor_kwargs=dict(features_dim=768),
+                net_arch=dict(pi=[768, 768, 768], qf=[768, 768, 768]),
+                normalize_images=False,  # мы нормализуем сами (/255) в extractor-е
+                n_critics=5, n_quantiles=25
+            )                      
         else:
             raise Exception()
         

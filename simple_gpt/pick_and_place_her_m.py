@@ -32,7 +32,9 @@ class PickAndPlaceHerM(gym.Env):
         seed: int | None = None,
         render_mode: str | None = None,
         use_delta_actions = False,
-        task = "place"
+        task = "place",
+        use_camera_obs = False,
+        camera_hw=(128,128)
     ):
         super().__init__()
         
@@ -42,6 +44,8 @@ class PickAndPlaceHerM(gym.Env):
         self.max_steps = int(max_steps)
         self.render_mode = render_mode
         self.use_delta_actions = use_delta_actions
+        self.use_camera_obs = use_camera_obs
+        self.H, self.W = camera_hw
         self.task = task
 
         self.rng = np.random.default_rng(seed)
@@ -49,6 +53,11 @@ class PickAndPlaceHerM(gym.Env):
         # --- Load model ---
         self.model = mujoco.MjModel.from_xml_path(self.xml_path)
         self.data = mujoco.MjData(self.model)
+
+        self.renderer = mujoco.Renderer(self.model, height=self.H, width=self.W)
+        self.cameras = ["camera_top", "camera_side"]
+        self.camera_images = {}
+        self.prev_camera_images = {}
 
         # IDs we need (from твоего xml)
         self.eef_site_id = _name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "eef_site")
@@ -106,9 +115,20 @@ class PickAndPlaceHerM(gym.Env):
         obs_dim = self._obs().shape[0]
         ag_dim = self._achieved_goal().shape[0]
 
+
+        if not use_camera_obs:
+            obs_space = spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32)
+        else:
+            obs_space = {
+                "state": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
+            }
+            for k in self.cameras:
+                obs_space[k] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
+                obs_space[k + "_prev"] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
+            obs_space = spaces.Dict(obs_space)
         self.observation_space = spaces.Dict(
             {
-                "observation": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
+                "observation": obs_space,
                 "achieved_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
                 "desired_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
             }
@@ -247,8 +267,9 @@ class PickAndPlaceHerM(gym.Env):
             self._joint_qvel(self.j_finger_l),
         ], dtype=np.float32)
 
-        cube_qpos = self._cube_free_qpos().astype(np.float32)   # (x,y,z,qw,qx,qy,qz)
-        cube_qvel = self._cube_free_qvel().astype(np.float32)   # (wx,wy,wz,vx,vy,vz)
+        if not self.use_camera_obs:
+            cube_qpos = self._cube_free_qpos().astype(np.float32)   # (x,y,z,qw,qx,qy,qz)
+            cube_qvel = self._cube_free_qvel().astype(np.float32)   # (wx,wy,wz,vx,vy,vz)
 
         eef_qpos = self._eef_pose_world()
         eef_qvel = self._eef_vel_world()
@@ -259,15 +280,18 @@ class PickAndPlaceHerM(gym.Env):
 
         aperture = np.array([self._grip_aperture()], dtype=np.float32)
 
-        obs = np.concatenate([
+        obs = [
             qpos, qvel,
-            aperture,
-            cube_qpos, cube_qvel,
+            aperture]
+        if not self.use_camera_obs:
+            obs = obs + [cube_qpos, cube_qvel]
+        obs = obs + [
             eef_qpos, eef_qvel, 
             tip_l, tip_r,
             self.target_pos.astype(np.float32),
             self._stage_onehot(self.stage),
-        ], axis=0)
+        ]
+        obs = np.concatenate(obs, axis=0)
 
         return obs
 
@@ -374,13 +398,34 @@ class PickAndPlaceHerM(gym.Env):
             return _reward, _stage, _achieved
         return _reward
 
+    def _render_camera(self, name):
+        self.renderer.update_scene(self.data, camera=name)
+        top = self.renderer.render()
+        top = np.transpose(top, (2,0,1))   # (3,H,W)
+        return top
+
+    def _render_cameras(self):
+        r = {}
+        for k in self.cameras:
+            r[k] = self._render_camera(k)
+        return r
+
 
     def _obs_dict(self, achieved_goal, desired_goal) -> dict:
-        return {
-            "observation": self._obs(),
+        if self.use_camera_obs:
+            obs = {}
+            obs["state"] = self._obs()
+            for k in self.camera_images:
+                obs[k] = self.camera_images[k]
+                obs[k + "_prev"] = self.prev_camera_images[k]
+        else:
+            obs = self._obs()
+        result = {
+            "observation": obs,
             "achieved_goal": achieved_goal,
             "desired_goal": desired_goal,
-        }
+        }     
+        return result
 
 
     def _scale_action(self, a: np.ndarray) -> np.ndarray:
@@ -412,6 +457,8 @@ class PickAndPlaceHerM(gym.Env):
         set_joint(self.j_finger_l, 0.25)
 
         mujoco.mj_forward(self.model, self.data)
+        if self.use_camera_obs:
+            self.prev_camera_images = self._render_cameras()
 
         # --- spawn cube near eef (ключевой фикс) ---
         eef = self._eef_pos()  # world pos
@@ -469,6 +516,8 @@ class PickAndPlaceHerM(gym.Env):
         self.data.mocap_pos[self.target_mocap_id] = self.target_pos
 
         mujoco.mj_forward(self.model, self.data)
+        if self.use_camera_obs:
+            self._render_cameras()
 
         if self.use_delta_actions:
             # ctrl для position actuators обычно равен целевым joint position
@@ -551,6 +600,9 @@ class PickAndPlaceHerM(gym.Env):
 
         if np.linalg.norm(self._cube_pos() - self.target_pos) < 0.03 and not success:
             print("ach err")
+
+        self.prev_camera_images = self.camera_images
+        self.camera_images = self._render_cameras()
 
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = info | {
