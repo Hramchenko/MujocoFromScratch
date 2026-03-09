@@ -99,7 +99,7 @@ class TouchCubeEnvHerM2(gym.Env):
 
 
         # thresholds (подбираются, но эти обычно “заводятся”)
-        self.reach_tol = 0.05
+        self.reach_tol = 0.07 #0.05
         self.grip_close_tip_dist = 0.075
         self.lift_z = 0.10
         self.move_tol_xy = 0.06
@@ -136,7 +136,7 @@ class TouchCubeEnvHerM2(gym.Env):
             if a != d:
                 raise Exception()
 
-        self._STAGE_ONE_HOT, self._POS, self._VEL, self._CONTACT, self._TIP_DIST = a_offsets
+        self._STAGE_ONE_HOT, self._EEF, self._CUBE, self._VEL, self._CONTACT, self._TIP_DIST = a_offsets
 
     # ----------------- helpers -----------------
     def _joint_qpos(self, j_id: int) -> float:
@@ -290,7 +290,7 @@ class TouchCubeEnvHerM2(gym.Env):
             raise Exception()
         contact = np.array([contact_l, contact_r], dtype=np.float32)
 
-        return [self._stage_onehot(stage), pos, vel, contact, tip_dist]
+        return [self._stage_onehot(stage), eef, cube, vel, contact, tip_dist]
 
 
     def _achieved_goal(self) -> np.ndarray:
@@ -302,9 +302,7 @@ class TouchCubeEnvHerM2(gym.Env):
         tip_dist = np.array([self.grip_close_tip_dist], dtype=np.float32)
         vel = np.array([self.stable_vel], dtype=np.float32)
         contact = np.array([1.0, 1.0], dtype=np.float32)
-        pos = target = self.target_pos
-        
-        return [self._stage_onehot(self.RELEASE), pos, vel, contact, tip_dist]
+        return [self._stage_onehot(self.RELEASE), self.target_pos, self.target_pos, vel, contact, tip_dist]
 
 
 
@@ -331,15 +329,15 @@ class TouchCubeEnvHerM2(gym.Env):
         _target = info["target"]
         _eef = info["eef"]
 
-        _d_pos = _d[self._POS: self._POS+3]
-        
+        _d_cube = _d[self._CUBE: self._CUBE + 3]
+        _d_eef = _d[self._EEF: self._EEF + 3]
         
 
         for stage in range(stage_a, stage_d + 1):
             achieved = False
             if stage == self.REACH:
                 if stage_d == self.REACH:
-                    cube = _d_pos
+                    cube = _d_eef
                 else:
                     cube = _cube
                 dist = np.linalg.norm(_eef - cube)
@@ -350,7 +348,7 @@ class TouchCubeEnvHerM2(gym.Env):
                 tip_dist = _a[self._TIP_DIST]
                 contact = _a[self._CONTACT: self._CONTACT + 2]
                 if stage_d == self.GRASP:
-                    cube = _d_pos
+                    cube = _d_eef
                     d_tip_dist = _d[self._TIP_DIST]
                     d_contact = _d[self._CONTACT: self._CONTACT + 2]
                 else:
@@ -361,13 +359,13 @@ class TouchCubeEnvHerM2(gym.Env):
             elif stage == self.LIFT:
                 # хотим поднять по z
                 if stage_d == self.LIFT:
-                    lift_z = _d_pos[2]
+                    lift_z = _d_cube[2]
                 else:
                     lift_z = self.lift_z
                 achieved = _cube[2] > lift_z
             elif stage == self.MOVE:
                 if stage_d == self.MOVE:
-                    dst_xy = _d_pos[: 2]
+                    dst_xy = _d_cube[: 2]
                 else:
                     dst_xy = _target[: 2]
                 # хотим привести куб над целью (XY), сохраняя поднятие
@@ -378,8 +376,8 @@ class TouchCubeEnvHerM2(gym.Env):
                 # хотим опустить куб в цель (xy близко + z около place_z_tol)
                 vel = _a[self._VEL]
                 if stage_d == self.PLACE:
-                    dst_xy = _d_pos[: 2]
-                    dst_z = _d_pos[2]
+                    dst_xy = _d_cube[: 2]
+                    dst_z = _d_cube[2]
                     d_vel = _d[self._VEL]
                 else:
                     dst_xy = _target[: 2]
@@ -395,14 +393,18 @@ class TouchCubeEnvHerM2(gym.Env):
                 if stage_d == self.RELEASE:
                     d_vel = _d[self._VEL]
                     d_contact = _d[self._CONTACT: self._CONTACT + 2]
+                    cube = _d_cube
                 else:
                     d_vel = self.stable_vel
                     d_contact = [1, 1]
+                    cube = _cube
                 contact = _a[self._CONTACT: self._CONTACT + 2]
-                dxy = np.linalg.norm(_cube[:2] - _d_pos[:2])
+                dxy = np.linalg.norm(_cube[:2] - cube[:2])
                 no_contact = ((not contact[0]) or (d_contact[0] == 1)) and ((not contact[1]) or (d_contact[1] == 1))
                 opened = aperture > (self.grip_close_tip_dist + 0.02)
                 achieved = (dxy < self.place_tol_xy) and no_contact and opened and (vel < d_vel)
+            else:
+                raise Exception()
             if not achieved:
                 break
             if achieved:

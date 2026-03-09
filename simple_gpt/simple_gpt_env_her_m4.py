@@ -87,6 +87,7 @@ class TouchCubeEnvHerM4(gym.Env):
 
         # stage machine state
         self.stage = self.REACH
+        self.max_stage = self.REACH
         self.prev_metric = None
         self.steps = 0
         self.target_pos = np.zeros(3, dtype=np.float32)
@@ -272,6 +273,7 @@ class TouchCubeEnvHerM4(gym.Env):
 
         obs = np.concatenate([
             self._stage_onehot(self.stage),
+            self._stage_onehot(self.max_stage),
             qpos, qvel,
             aperture,
             cube_qpos, cube_qvel,
@@ -506,7 +508,7 @@ class TouchCubeEnvHerM4(gym.Env):
         else:
             _reward = -1
         #_reward = -_metric * self.progress_scale*1e-3 - _info["action_penalty"]
-        if _achieved:
+        if _achieved and (stage + 1 > _info["max_stage"]):
             _reward += self.stage_bonus[stage]
         if need_info:
             return _reward, _metric, _achieved
@@ -537,6 +539,7 @@ class TouchCubeEnvHerM4(gym.Env):
 
         self.steps = 0
         self.stage = self.REACH
+        self.max_stage = self.REACH
         self.prev_metric = None
 
         mujoco.mj_resetData(self.model, self.data)
@@ -617,7 +620,8 @@ class TouchCubeEnvHerM4(gym.Env):
             "stage_prev": self.stage_prev,
             "action_penalty": self.action_penalty * np.sum(np.square(action)),
             "eef": self._eef_pos(),
-            "cube": self._cube_pos()
+            "cube": self._cube_pos(),
+            "max_stage": self.max_stage
         }
         achieved_goal = self._achieved_goal()
         desired_goal = self._desired_goal()
@@ -630,15 +634,27 @@ class TouchCubeEnvHerM4(gym.Env):
 
         stage_advanced = False
         # stage transition + bonus
+        stage_changed = False
         if achieved:
             stage_advanced = True
-            if self.stage < self.RELEASE:
+            if self.stage < self.last_stage:
                 self.stage += 1
-                # reset metric baseline after switch
-                achieved_goal = self._achieved_goal()
-                desired_goal = self._desired_goal()
-                metric, achieved = self._compute_metric(achieved_goal, desired_goal, self.stage)
-                self.prev_metric = metric
+                stage_changed = True
+
+        self.max_stage = max(self.max_stage, self.stage)
+        info["max_stage"] = self.max_stage
+
+        if (self.stage != self.RELEASE) and (self.stage != self.REACH):
+            if np.linalg.norm(self._cube_pos() - self._eef_pos()) > 1.2*self.reach_tol:
+                self.stage = self.REACH
+                stage_changed = True
+
+        if stage_changed:
+            # reset metric baseline after switch
+            achieved_goal = self._achieved_goal()
+            desired_goal = self._desired_goal()
+            metric, achieved = self._compute_metric(achieved_goal, desired_goal, self.stage)
+            self.prev_metric = metric
 
         terminated = False
         success = (self.stage == self.last_stage) and achieved
