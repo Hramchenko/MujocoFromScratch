@@ -383,7 +383,7 @@ class PickAndPlaceHerM(gym.Env):
         return result
 
     def _comp_reward(self, _a, _d, _info, stage_a, stage_d, need_info = False):
-        _stage, _achieved = self._compute_metric(_a, _d, _info)
+        _stage, _achieved = self._compute_metric(_info["cube"], _d, _info)
         if _achieved:
             _reward = 0
         else:
