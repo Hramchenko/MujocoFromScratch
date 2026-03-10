@@ -5,6 +5,8 @@ from pathlib import Path
 import imageio.v2 as imageio
 
 import mujoco
+import cv2
+import numpy as np
 
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, sync_envs_normalization
 from stable_baselines3.common.monitor import Monitor
@@ -51,6 +53,8 @@ class TimedTrajectoryVideoCallback(BaseCallback):
         self._last_time = now
         self._record_one_episode()
         return True
+    
+
 
     def _record_one_episode(self) -> None:
         # 1) синхронизируем нормализацию (если есть VecNormalize)
@@ -64,9 +68,6 @@ class TimedTrajectoryVideoCallback(BaseCallback):
         base_env = self.eval_env.venv.envs[0]
         base_env_unwrapped = base_env.unwrapped
 
-        # 3) создаем offscreen renderer
-        renderer = mujoco.Renderer(base_env_unwrapped.model, height=self.height, width=self.width)
-
         # 4) запускаем эпизод и пишем кадры
         obs = self.eval_env.reset()
         frames = []
@@ -74,18 +75,14 @@ class TimedTrajectoryVideoCallback(BaseCallback):
         ep_len = 0
 
         # первый кадр
-        renderer.update_scene(base_env_unwrapped.data)
-        frames.append(renderer.render())
+        frames.append(base_env_unwrapped.render(render_mode="rgb"))
 
         while True:
             action, _ = self.model.predict(obs, deterministic=self.deterministic)
             obs, reward, done, info = self.eval_env.step(action)
             ep_return += float(reward)
             ep_len += 1
-
-            renderer.update_scene(base_env_unwrapped.data)
-            frames.append(renderer.render())
-
+            frames.append(base_env_unwrapped.render(render_mode="rgb"))
             if bool(done):
                 break
 

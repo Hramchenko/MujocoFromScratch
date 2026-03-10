@@ -3,6 +3,7 @@ import gymnasium as gym
 from gymnasium import spaces
 
 import mujoco
+import cv2
 
 
 def _name2id(model, objtype, name: str) -> int:
@@ -34,7 +35,8 @@ class PickAndPlaceHerM(gym.Env):
         use_delta_actions = False,
         task = "place",
         use_camera_obs = False,
-        camera_hw=(128,128)
+        cameras_hw=(128,128),
+        visualization_hw=(480, 640)
     ):
         super().__init__()
         
@@ -45,7 +47,7 @@ class PickAndPlaceHerM(gym.Env):
         self.render_mode = render_mode
         self.use_delta_actions = use_delta_actions
         self.use_camera_obs = use_camera_obs
-        self.H, self.W = camera_hw
+        self.H, self.W = cameras_hw
         self.task = task
 
         self.rng = np.random.default_rng(seed)
@@ -55,6 +57,7 @@ class PickAndPlaceHerM(gym.Env):
         self.data = mujoco.MjData(self.model)
 
         self.renderer = mujoco.Renderer(self.model, height=self.H, width=self.W)
+        self.main_renderer = mujoco.Renderer(self.model, height=visualization_hw[0], width=visualization_hw[1])
         self.cameras = ["camera_top", "camera_side"]
         self.camera_images = {}
         self.prev_camera_images = {}
@@ -393,16 +396,15 @@ class PickAndPlaceHerM(gym.Env):
             return _reward, _stage, _achieved
         return _reward
 
-    def _render_camera(self, name):
-        self.renderer.update_scene(self.data, camera=name)
-        top = self.renderer.render()
-        top = np.transpose(top, (2,0,1))   # (3,H,W)
-        return top
 
-    def _render_cameras(self):
+    def render_cameras(self, raw_images=False):
         r = {}
         for k in self.cameras:
-            r[k] = self._render_camera(k)
+            self.renderer.update_scene(self.data, camera=k)
+            im = self.renderer.render()
+            if not raw_images:
+                im = np.transpose(im, (2,0,1))   # (3,H,W)
+            r[k] = im
         return r
 
 
@@ -449,7 +451,7 @@ class PickAndPlaceHerM(gym.Env):
 
         mujoco.mj_forward(self.model, self.data)
         if self.use_camera_obs:
-            self.prev_camera_images = self._render_cameras()
+            self.prev_camera_images = self.render_cameras()
 
         # --- spawn cube near eef (ключевой фикс) ---
         eef = self._eef_pos()  # world pos
@@ -508,7 +510,7 @@ class PickAndPlaceHerM(gym.Env):
 
         mujoco.mj_forward(self.model, self.data)
         if self.use_camera_obs:
-            self.camera_images = self._render_cameras()
+            self.camera_images = self.render_cameras()
 
         if self.use_delta_actions:
             # ctrl для position actuators обычно равен целевым joint position
@@ -593,7 +595,7 @@ class PickAndPlaceHerM(gym.Env):
             print("ach err")
 
         self.prev_camera_images = self.camera_images
-        self.camera_images = self._render_cameras()
+        self.camera_images = self.render_cameras()
 
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = info | {
@@ -614,11 +616,26 @@ class PickAndPlaceHerM(gym.Env):
 
         return obs, reward, terminated, truncated, info
 
+    def render_with_cameras(self):
+        self.main_renderer.update_scene(self.data)
+        r = self.main_renderer.render()
+        row = [r]
+        camera_imgs = self.render_cameras(raw_images=True)
+        for k in self.cameras:
+            im = camera_imgs[k]
+            h, w, _ = im.shape
+            W = int(w*r.shape[0]/h)
+            im = cv2.resize(im, (W, r.shape[0]), interpolation=cv2.INTER_AREA)
+            row.append(im)
+        r = np.concatenate(row, 1)
+        return r
 
-    def render(self):
+    def render(self, render_mode=None):
         # Минимально: если хочешь, можно подключить mujoco.viewer (зависит от окружения)
         # Для обучения рендер обычно выключают.
-        if self.render_mode == "human":
+        if render_mode is None:
+            render_mode = self.render_mode
+        if render_mode == "human":
             try:
                 import mujoco.viewer
                 if self._viewer is None:
@@ -626,6 +643,10 @@ class PickAndPlaceHerM(gym.Env):
                 self._viewer.sync()
             except Exception:
                 pass
+        elif render_mode == "rgb":
+            return self.render_with_cameras()
+        else:
+            raise NotImplementedError()
 
     def close(self):
         if self._viewer is not None:

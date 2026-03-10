@@ -76,19 +76,19 @@
     <site name="target_site" pos="0 0 0" size="0.02" rgba="1 0.5 0.2 0.9"/>
   </body>
 
-  <camera name="camera_top"
-          mode="fixed"
-          pos="0.40 0.00 0.80"
-          xyaxes="1 0 0  0 1 0"
-          fovy="45"
-          resolution="128 128"/>
+<camera name="camera_top"
+        mode="fixed"
+        pos="0.00 0.00 1.10"
+        xyaxes="1 0 0  0 1 0"
+        fovy="72"
+        resolution="128 128"/>
 
-  <camera name="camera_side"
-          mode="fixed"
-          pos="0.10 -0.60 0.35"
-          xyaxes="1 0 0  0 0 1"
-          fovy="55"
-          resolution="128 128"/>
+<camera name="camera_side"
+        mode="fixed"
+        pos="0.00 -1.20 0.55"
+        xyaxes="1 0 0  0 0 1"
+        fovy="62"
+        resolution="128 128"/>
 
 
   </worldbody>
