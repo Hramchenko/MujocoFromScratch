@@ -85,9 +85,9 @@
 
 <camera name="camera_side"
         mode="fixed"
-        pos="0.00 -1.20 0.55"
+        pos="0.00 -1.35 0.22"
         xyaxes="1 0 0  0 0 1"
-        fovy="62"
+        fovy="72"
         resolution="128 128"/>
 
 
