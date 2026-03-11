@@ -418,6 +418,9 @@ class PickAndPlaceHerM(gym.Env):
             for k in self.camera_images:
                 obs[k] = self.camera_images[k]
                 obs[k + "_prev"] = self.prev_camera_images[k]
+            cube_qpos = self._cube_free_qpos().astype(np.float32)   # (x,y,z,qw,qx,qy,qz)
+            cube_qvel = self._cube_free_qvel().astype(np.float32)   # (wx,wy,wz,vx,vy,vz)
+            obs["previlegied_cube_state"] = np.concatenate([cube_qpos, cube_qvel], -1)            
         return obs
 
 

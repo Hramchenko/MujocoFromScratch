@@ -327,7 +327,7 @@ if __name__ == "__main__":
             policy_kwargs = dict(net_arch=[768, 768, 768], n_critics=5, n_quantiles=25)      
         elif params_version == "V5":
             policy_kwargs = dict(net_arch=[1024, 1024, 1024], n_critics=5, n_quantiles=25)  
-        elif params_version == "V4_vis":
+        elif params_version == "V4_vis_old":
             from combined_features_extractor import TwoCamerasGoalExtractor
             policy_kwargs = dict(
                 features_extractor_class=TwoCamerasGoalExtractor,
@@ -336,6 +336,21 @@ if __name__ == "__main__":
                 normalize_images=False,  # мы нормализуем сами (/255) в extractor-е
                 n_critics=5, n_quantiles=25
             )                      
+        elif params_version == "V4_vis":
+            from combined_features_extractor import TwoCamerasGoalExtractorV2
+            policy_kwargs = dict(
+                features_extractor_class=TwoCamerasGoalExtractorV2,
+                features_extractor_kwargs=dict(
+                    features_dim=512,
+                    img_latent_dim=128,
+                    state_latent_dim=128,
+                    goal_latent_dim=128,
+                ),
+                net_arch=dict(pi=[512, 512, 512], qf=[512, 512, 512]),
+                normalize_images=False,
+                n_critics=5,
+                n_quantiles=25,
+            )
         else:
             raise Exception()
         
