@@ -113,17 +113,18 @@ class SmallCNNEncoder(nn.Module):
         return self.net(x)
 
 
-class TwoCamerasGoalExtractorV2(BaseFeaturesExtractor):
+class TwoCamerasGoalExtractorAux(BaseFeaturesExtractor):
     """
-    Ожидает obs формата:
+    obs:
     {
-        "observation":   (S,),
-        "desired_goal":  (G,),
-        "achieved_goal": (G,),   # игнорируется
-        "camera_top":      (3,H,W),
+        "observation": (S,),
+        "desired_goal": (G,),
+        "achieved_goal": (G,),
+        "camera_top": (3,H,W),
         "camera_top_prev": (3,H,W),
-        "camera_side":      (3,H,W),
+        "camera_side": (3,H,W),
         "camera_side_prev": (3,H,W),
+        "privileged_cube_state": (P,),   # extractor forward() это игнорирует
     }
     """
 
@@ -132,23 +133,26 @@ class TwoCamerasGoalExtractorV2(BaseFeaturesExtractor):
         observation_space: gym.spaces.Dict,
         features_dim: int = 512,
         img_latent_dim: int = 128,
+        visual_latent_dim: int = 256,
         state_latent_dim: int = 128,
         goal_latent_dim: int = 128,
+        privileged_dim: int = 13,
     ):
         super().__init__(observation_space, features_dim)
 
         state_dim = observation_space["observation"].shape[0]
         goal_dim = observation_space["desired_goal"].shape[0]
-
-        # Проверим, что картинка действительно CHW
         c, h, w = observation_space["camera_top"].shape
-        assert c in (1, 3), f"Expected CHW image, got shape={observation_space['camera_top'].shape}"
+        assert c in (1, 3), f"Expected CHW image, got {observation_space['camera_top'].shape}"
 
-        # Один shared visual encoder для всех камер и кадров
         self.encoder = SmallCNNEncoder(in_channels=c, out_dim=img_latent_dim)
 
-        # Для каждой камеры будем строить [z_t, z_t - z_prev]
-        cam_feat_dim = img_latent_dim * 2
+        cam_feat_dim = img_latent_dim * 2  # [z_t, z_t - z_prev]
+
+        self.visual_fuse = nn.Sequential(
+            nn.Linear(cam_feat_dim * 2, visual_latent_dim),  # top + side
+            nn.ReLU(inplace=True),
+        )
 
         self.state_mlp = nn.Sequential(
             nn.Linear(state_dim, state_latent_dim),
@@ -160,19 +164,20 @@ class TwoCamerasGoalExtractorV2(BaseFeaturesExtractor):
             nn.ReLU(inplace=True),
         )
 
-        fused_in_dim = cam_feat_dim * 2 + state_latent_dim + goal_latent_dim
-
-        self.fuse = nn.Sequential(
-            nn.Linear(fused_in_dim, 512),
+        # Auxiliary head предсказывает privileged state ТОЛЬКО из visual latent
+        self.aux_head = nn.Sequential(
+            nn.Linear(visual_latent_dim, 256),
             nn.ReLU(inplace=True),
-            nn.Linear(512, features_dim),
+            nn.Linear(256, privileged_dim),
+        )
+
+        self.final_fuse = nn.Sequential(
+            nn.Linear(visual_latent_dim + state_latent_dim + goal_latent_dim, features_dim),
             nn.ReLU(inplace=True),
         )
 
     def _img(self, obs: dict, key: str) -> th.Tensor:
-        # uint8 [0..255] -> float [0..1]
-        x = obs[key].float() / 255.0
-        return x
+        return obs[key].float() / 255.0
 
     def _encode_camera_pair(self, obs: dict, camera_key: str) -> th.Tensor:
         img_t = self._img(obs, camera_key)
@@ -182,15 +187,86 @@ class TwoCamerasGoalExtractorV2(BaseFeaturesExtractor):
         z_prev = self.encoder(img_prev)
 
         z_delta = z_t - z_prev
-        z = th.cat([z_t, z_delta], dim=1)
-        return z
+        return th.cat([z_t, z_delta], dim=1)
 
-    def forward(self, obs: dict) -> th.Tensor:
+    def encode_visual(self, obs: dict) -> th.Tensor:
         z_top = self._encode_camera_pair(obs, "camera_top")
         z_side = self._encode_camera_pair(obs, "camera_side")
+        z_vis = th.cat([z_top, z_side], dim=1)
+        return self.visual_fuse(z_vis)
+
+    def forward_with_aux(self, obs: dict):
+        z_vis = self.encode_visual(obs)
+        aux_pred = self.aux_head(z_vis)
 
         z_state = self.state_mlp(obs["observation"].float())
         z_goal = self.goal_mlp(obs["desired_goal"].float())
 
-        z = th.cat([z_top, z_side, z_state, z_goal], dim=1)
-        return self.fuse(z)    
+        features = self.final_fuse(th.cat([z_vis, z_state, z_goal], dim=1))
+        return features, aux_pred
+
+    def forward(self, obs: dict) -> th.Tensor:
+        features, _ = self.forward_with_aux(obs)
+        return features
+    
+import torch as th
+import torch.nn.functional as F
+from stable_baselines3.common.callbacks import BaseCallback
+import numpy as np
+
+class PrivilegedAuxCallback(BaseCallback):
+    def __init__(
+        self,
+        aux_coef: float = 0.05,
+        batch_size: int = 256,
+        train_every_n_steps: int = 1,
+        privileged_key: str = "privileged_cube_state",
+        verbose: int = 0,
+    ):
+        super().__init__(verbose)
+        self.aux_coef = aux_coef
+        self.batch_size = batch_size
+        self.train_every_n_steps = train_every_n_steps
+        self.privileged_key = privileged_key
+
+    def _her_ready(self, replay_buffer) -> bool:
+        # Для HER нужен хотя бы один завершённый эпизод
+        if not hasattr(replay_buffer, "ep_length"):
+            return True
+        return np.any(replay_buffer.ep_length > 0)
+
+    def _on_step(self) -> bool:
+        model = self.model
+        replay_buffer = model.replay_buffer
+
+        if model.num_timesteps < model.learning_starts:
+            return True
+
+        if (self.n_calls % self.train_every_n_steps) != 0:
+            return True
+
+        # Для HER этого условия мало, но тоже полезно
+        if replay_buffer.size() < self.batch_size:
+            return True
+
+        # Главное условие
+        if not self._her_ready(replay_buffer):
+            return True
+
+        replay_data = replay_buffer.sample(
+            self.batch_size,
+            env=model._vec_normalize_env,
+        )
+
+        extractor = model.policy.actor.features_extractor
+        _, aux_pred = extractor.forward_with_aux(replay_data.observations)
+
+        aux_target = replay_data.observations[self.privileged_key].float()
+        aux_loss = F.smooth_l1_loss(aux_pred, aux_target)
+
+        model.policy.actor.optimizer.zero_grad(set_to_none=True)
+        (self.aux_coef * aux_loss).backward()
+        model.policy.actor.optimizer.step()
+
+        self.logger.record("train/aux_loss", float(aux_loss.item()))
+        return True

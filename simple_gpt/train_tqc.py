@@ -337,19 +337,28 @@ if __name__ == "__main__":
                 n_critics=5, n_quantiles=25
             )                      
         elif params_version == "V4_vis":
-            from combined_features_extractor import TwoCamerasGoalExtractorV2
+            from combined_features_extractor import TwoCamerasGoalExtractorAux
             policy_kwargs = dict(
-                features_extractor_class=TwoCamerasGoalExtractorV2,
+                features_extractor_class=TwoCamerasGoalExtractorAux,
                 features_extractor_kwargs=dict(
                     features_dim=512,
                     img_latent_dim=128,
+                    visual_latent_dim=256,
                     state_latent_dim=128,
                     goal_latent_dim=128,
+                    privileged_dim=13,
                 ),
-                net_arch=dict(pi=[512, 512, 512], qf=[512, 512, 512]),
+                net_arch=dict(
+                    pi=[512, 512, 512],
+                    qf=[512, 512, 512],
+                ),
                 normalize_images=False,
                 n_critics=5,
                 n_quantiles=25,
+
+                # Для такого прототипа я бы оставил extractor раздельным
+                # aux-loss тогда влияет только на actor-ветку
+                share_features_extractor=False,
             )
         else:
             raise Exception()
@@ -402,7 +411,21 @@ if __name__ == "__main__":
             **model_kwargs
         )
 
-    model.learn(total_timesteps=2_000_000, callback=[video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb, entropy_coeff_clampling_cb, qstats_cb], reset_num_timesteps=False)
+    callbacks = [video_cb, trajectory_logger_cb, checkpoint_cb, stage_cb, stats_cb, entropy_coeff_clampling_cb, qstats_cb]
+    
+    from combined_features_extractor import PrivilegedAuxCallback
+    aux_callback = PrivilegedAuxCallback(
+        aux_coef=0.05,
+        batch_size=batch_size,
+        train_every_n_steps=1,
+        privileged_key="privileged_cube_state",
+    )
+
+    callbacks.append(aux_callback)
+
+    
+
+    model.learn(total_timesteps=2_000_000, callback=callbacks, reset_num_timesteps=False)
 
 
     # model.save(f"{save_dir}/tqc_touch_cube")

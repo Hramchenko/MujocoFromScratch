@@ -124,14 +124,17 @@ class PickAndPlaceHerM(gym.Env):
             "observation": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
             "achieved_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
             "desired_goal": spaces.Box(low=-np.inf, high=np.inf, shape=(ag_dim,), dtype=np.float32),
+
+
+            "privileged_cube_state": spaces.Box(low=-np.inf, high=np.inf, shape=(13,), dtype=np.float32),
         }
 
         for k in self.cameras:
             obs_space[k] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
             obs_space[k + "_prev"] = spaces.Box(low=0, high=255, shape=(3, self.H, self.W), dtype=np.uint8)
+        
 
-        self.observation_space = spaces.Dict(obs_space)
-
+        self.observation_space = spaces.Dict(obs_space)        
 
         # thresholds (подбираются, но эти обычно “заводятся”)
         self.reach_tol = 0.05 #0.05
@@ -420,7 +423,7 @@ class PickAndPlaceHerM(gym.Env):
                 obs[k + "_prev"] = self.prev_camera_images[k]
             cube_qpos = self._cube_free_qpos().astype(np.float32)   # (x,y,z,qw,qx,qy,qz)
             cube_qvel = self._cube_free_qvel().astype(np.float32)   # (wx,wy,wz,vx,vy,vz)
-            obs["previlegied_cube_state"] = np.concatenate([cube_qpos, cube_qvel], -1)            
+            obs["privileged_cube_state"] = np.concatenate([cube_qpos, cube_qvel], -1)            
         return obs
 
 
