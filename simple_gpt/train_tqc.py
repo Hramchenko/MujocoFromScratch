@@ -49,13 +49,15 @@ ENV_TYPE = "pick_and_place_lift"
 GRADIENT_STEPS_MODE = "classic"
 #GRADIENT_STEPS_MODE = "adaptive"
 
-experiment_spec = "09032026"
+experiment_spec = "15032026"
 #pretrained = "/hdd_0/user/ML/Robotics/MujocoFromScratch/checkpoints/simple_gpt_vis/pick_and_place_lift/pick_and_place_lift__2026-01-26_19-16-23__steps_1360368" 
 pretrained = ""
 
 #BUFFER_TYPE = "none"
-BUFFER_TYPE = "her"
+#BUFFER_TYPE = "her"
 #BUFFER_TYPE = "stage_her"
+
+BUFFER_TYPE = "compressed_images_her"
 
 #task = "place"
 task = "lift"
@@ -285,6 +287,29 @@ if __name__ == "__main__":
                 goal_selection_strategy="future", 
                 copy_info_dict=True,)
             )
+    elif BUFFER_TYPE == "compressed_images_her":
+        policy_type = "MultiInputPolicy"
+        max_ep_len = MAX_ENV_STEPS
+        replay_buffer_kwargs = dict(
+            n_sampled_goal=4,
+            goal_selection_strategy="future",
+            copy_info_dict=True,
+
+            image_keys=(
+                "camera_top",
+                "camera_top_prev",
+                "camera_side",
+                "camera_side_prev",
+            ),
+            codec="png",        # сначала бы пробовал PNG
+            jpeg_quality=90,    # используется только для JPG
+        ) 
+        from compressed_images_her_buffer import CompressedImagesHerReplayBuffer 
+        model_kwargs = model_kwargs | dict( 
+            learning_starts = max_ep_len * n_envs,
+            replay_buffer_class=CompressedImagesHerReplayBuffer,
+            replay_buffer_kwargs=replay_buffer_kwargs
+            )              
     elif BUFFER_TYPE == "stage_her":
         policy_type = "MultiInputPolicy"
         max_ep_len = MAX_ENV_STEPS 
@@ -386,7 +411,7 @@ if __name__ == "__main__":
             raise Exception()
         
         if params_version.endswith("_vis"):
-            buffer_size = 100_000
+            buffer_size = 300_000 #100_000
             batch_size=256
         else:
             buffer_size = 1_000_000
