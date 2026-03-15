@@ -10,6 +10,7 @@ def _name2id(model, objtype, name: str) -> int:
     return mujoco.mj_name2id(model, objtype, name)
 
 import geom_aabb
+from multi_camera_history import MultiCameraHistory
 
 
 class PickAndPlaceHerM(gym.Env):
@@ -59,8 +60,8 @@ class PickAndPlaceHerM(gym.Env):
         self.renderer = mujoco.Renderer(self.model, height=self.H, width=self.W)
         self.main_renderer = mujoco.Renderer(self.model, height=visualization_hw[0], width=visualization_hw[1])
         self.cameras = ["camera_top", "camera_side"]
-        self.camera_images = {}
-        self.prev_camera_images = {}
+        self.camera_history = MultiCameraHistory(self.cameras, history_sec=2.0)
+        self.prev_frame_dt = 0.08
 
         # IDs we need (from твоего xml)
         self.eef_site_id = _name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "eef_site")
@@ -118,7 +119,8 @@ class PickAndPlaceHerM(gym.Env):
         obs_dim = self._obs().shape[0]
         ag_dim = self._achieved_goal().shape[0]
 
-
+        if use_camera_obs:
+            obs_dim += len(self.cameras)
 
         obs_space =  {
             "observation": spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32),
@@ -412,18 +414,22 @@ class PickAndPlaceHerM(gym.Env):
 
 
     def _obs_dict(self, achieved_goal, desired_goal) -> dict:
-        obs = {
-            "observation": self._obs(),
+        observation = self._obs()
+        obs = {            
             "achieved_goal": achieved_goal,
             "desired_goal": desired_goal,
-        }     
+        }    
+        deltas = [] 
         if self.use_camera_obs:
-            for k in self.camera_images:
-                obs[k] = self.camera_images[k]
-                obs[k + "_prev"] = self.prev_camera_images[k]
+            for k in self.cameras:
+                obs[k] = self.camera_history.get_current(k)
+                obs[k + "_prev"], d1 = self.camera_history.get_past_frame_and_dt(k, self.prev_frame_dt)
+                deltas += [d1]
+            observation = np.concatenate([observation, np.array(deltas, dtype=observation.dtype)], -1)
             cube_qpos = self._cube_free_qpos().astype(np.float32)   # (x,y,z,qw,qx,qy,qz)
             cube_qvel = self._cube_free_qvel().astype(np.float32)   # (wx,wy,wz,vx,vy,vz)
-            obs["privileged_cube_state"] = np.concatenate([cube_qpos, cube_qvel], -1)            
+            obs["privileged_cube_state"] = np.concatenate([cube_qpos, cube_qvel], -1)   
+        obs["observation"] = observation         
         return obs
 
 
@@ -433,6 +439,11 @@ class PickAndPlaceHerM(gym.Env):
         mid = 0.5 * (self.ctrl_low + self.ctrl_high)
         half = 0.5 * (self.ctrl_high - self.ctrl_low)
         return (mid + half * a).astype(np.float32)
+    
+    def save_camera_images_if_need(self):
+        if self.use_camera_obs:
+            frames = self.render_cameras()
+            self.camera_history.push(float(self.data.time), frames)
 
 
     def reset(self, *, seed=None, options=None):
@@ -441,6 +452,7 @@ class PickAndPlaceHerM(gym.Env):
 
         self.steps = 0
         mujoco.mj_resetData(self.model, self.data)
+        self.camera_history.reset()
 
         def set_joint(j_id, val):
             adr = self.model.jnt_qposadr[j_id]
@@ -456,8 +468,7 @@ class PickAndPlaceHerM(gym.Env):
         set_joint(self.j_finger_l, 0.25)
 
         mujoco.mj_forward(self.model, self.data)
-        if self.use_camera_obs:
-            self.prev_camera_images = self.render_cameras()
+        self.save_camera_images_if_need()
 
         # --- spawn cube near eef (ключевой фикс) ---
         eef = self._eef_pos()  # world pos
@@ -515,8 +526,7 @@ class PickAndPlaceHerM(gym.Env):
         self.data.mocap_pos[self.target_mocap_id] = self.target_pos
 
         mujoco.mj_forward(self.model, self.data)
-        if self.use_camera_obs:
-            self.camera_images = self.render_cameras()
+        self.save_camera_images_if_need()
 
         if self.use_delta_actions:
             # ctrl для position actuators обычно равен целевым joint position
@@ -600,8 +610,7 @@ class PickAndPlaceHerM(gym.Env):
         if np.linalg.norm(self._cube_pos() - self.target_pos) < 0.03 and not success:
             print("ach err")
 
-        self.prev_camera_images = self.camera_images
-        self.camera_images = self.render_cameras()
+        self.save_camera_images_if_need()
 
         obs = self._obs_dict(achieved_goal, self.desired_goal)
         info = info | {
@@ -626,9 +635,14 @@ class PickAndPlaceHerM(gym.Env):
         self.main_renderer.update_scene(self.data)
         r = self.main_renderer.render()
         row = [r]
-        camera_imgs = self.render_cameras(raw_images=True)
+        #camera_imgs = self.render_cameras(raw_images=True)
         for k in self.cameras:
-            im = camera_imgs[k]
+            im = self.camera_history.get_current(k)
+            im_prev, dt = self.camera_history.get_past_frame_and_dt(k, self.prev_frame_dt)
+            alpha = 0.3
+            im = (im.astype(np.float32)*(1 - alpha) + im_prev.astype(np.float32)*alpha)
+            im = np.transpose(im, (1,2,0))
+            im = im.clip(0, 255).astype(np.uint8)
             h, w, _ = im.shape
             W = int(w*r.shape[0]/h)
             im = cv2.resize(im, (W, r.shape[0]), interpolation=cv2.INTER_AREA)
